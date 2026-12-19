@@ -209,8 +209,22 @@ export const simulateSoundSchema = z
   })
   .strict();
 
+export const piReadingSchema = z.object({
+  temperatureC: z.number().min(-40).max(85).nullable().optional(),
+  humidityPct: z.number().min(0).max(100).nullable().optional(),
+  distanceCm: z.number().min(2).max(400).nullable().optional(),
+  motion: z.boolean().optional(),
+  push: z.boolean().optional(),
+  event: z.object({
+    id: z.string().regex(/^[a-f0-9]{32}$/),
+    kind: z.enum(['entered', 'exited', 'noise', 'noise_test', 'co_test', 'co_reset']),
+  }).strict().optional(),
+}).strict();
+export type PiReading = z.infer<typeof piReadingSchema>;
+
 export const deviceHeartbeatSchema = z
   .object({
+    pi: piReadingSchema.optional(),
     deviceId: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_-]+$/),
     ppmReading: z.number().min(0).max(5000).optional(),
     soundDb: z.number().min(0).max(140).optional(),

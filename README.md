@@ -230,12 +230,12 @@ flowchart LR
   DHT11 --> Uno
   Uno --> LED
   Uno --> Buzzer
-  Uno -. USB serial / pending integration .-> Pi[Raspberry Pi]
-  Pi -. authenticated API / pending .-> Backend[AWS backend]
+  Uno -->|USB serial| Pi[Raspberry Pi]
+  Pi -->|Signed HTTPS| Backend[AWS backend]
   Backend --> Dashboard[Web dashboard / push alerts]
 ```
 
-The bench sketch is in `arduino/bathsafe_prototype/`. It is a separate experimental variant, not a replacement for the upstream serial protocol. Install Adafruit DHT and Unified Sensor libraries, select Uno, and use 115200 baud with newline. Wiring: PIR D2, sound DO D5, ultrasonic TRIG D6/ECHO D7, buzzer D8, DHT11 D9, LED D13 through resistor. Use common ground and verify module supply ratings. CO_TEST and CO_RESET are simulation commands only. Entry/exit direction is inferred for a single-person demonstration; sound measures loudness, not screams. Raspberry Pi forwarding and dedicated sound alerts are pending. This packaged sketch has not been compiled or bench tested.
+The bench sketch is in `arduino/bathsafe_prototype/`. It is a separate experimental variant, not a replacement for the upstream serial protocol. Install Adafruit DHT and Unified Sensor libraries, select Uno, and use 115200 baud with newline. Wiring: PIR D2, sound DO D5, ultrasonic TRIG D6/ECHO D7, buzzer D8, DHT11 D9, LED D13 through resistor. Use common ground and verify module supply ratings. CO_TEST and CO_RESET are simulation commands only. Entry/exit direction is inferred for a single-person demonstration; sound measures loudness, not screams. The Raspberry Pi bridge forwards events to a compatible deployment. This packaged sketch has not been compiled or bench tested.
 
 ### Advantages and applications
 
@@ -244,3 +244,7 @@ Low-cost modular sensing, local audible feedback, accessible check-ins and a pot
 ### Conclusion
 
 BathSafe demonstrates a path from embedded sensing to accessible cloud-assisted check-ins. Reliable occupancy detection, authenticated gateway integration, notification delivery and real-world validation remain future work.
+
+## Raspberry Pi dashboard gateway
+
+[USB setup, device pairing, dashboard alerts and optional owner notifications](raspberry-pi/README.md). The bridge supports the bench sketch. Live hardware and deployment verification are pending.

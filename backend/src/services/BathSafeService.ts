@@ -37,7 +37,8 @@ import type { AuthService } from './CognitoAuthService.js';
 import { awsEfficiency, type AwsEfficiencySnapshot } from './AwsEfficiencyTracker.js';
 import type { NotificationService } from './NotificationService.js';
 import type { ScheduledPayload, SchedulerService } from './SchedulerService.js';
-import { generateVapidKeys } from './WebPushHelper.js';
+import type { PiReading } from '../domain/schemas.js';
+import { createWebPushSender, generateVapidKeys } from './WebPushHelper.js';
 import type webpushType from 'web-push';
 
 export class AppError extends Error {
@@ -1220,6 +1221,7 @@ export class BathSafeService {
    * Pushes live PPM, sound dB, human occupancy & door state up to cloud and returns app commands.
    */
   async handleDeviceHeartbeat(opts: {
+    pi?: PiReading;
     deviceId: string;
     timestampSec: number;
     signatureHex: string;
@@ -1229,6 +1231,8 @@ export class BathSafeService {
     humanPresent?: boolean;
     doorState?: 'open' | 'closed' | 'unknown';
   }): Promise<{
+    piVersion?: number;
+    pushSent?: number;
     ok: true;
     doorArmed: boolean;
     humanSensorArmed: boolean;
@@ -1248,12 +1252,43 @@ export class BathSafeService {
     }
     if (opts.doorState !== undefined) device.doorState = opts.doorState;
 
+    let notification: { id: string; message: string; urgent: boolean } | undefined;
+    if (opts.pi) {
+      const { event, push, ...readings } = opts.pi;
+      const events = device.pi?.events ?? [];
+      device.pi = { ...readings, events };
+      device.lastSoundDb = null;
+      device.lastPpm = null;
+      device.doorState = 'unknown';
+      if (event && !events.some(item => item.id === event.id)) {
+        const labels = {
+          entered: 'Possible entry detected',
+          exited: 'Possible exit detected. Confirm completion in the app.',
+          noise: 'Loud noise detected. Please check the room.',
+          noise_test: 'TEST ONLY · Sound alarm simulation',
+          co_test: 'TEST ONLY · Simulated CO alarm. No gas measurement.',
+          co_reset: 'CO simulation cleared. Gas remains unmeasured.',
+        };
+        const message = labels[event.kind];
+        device.pi.events = [{ ...event, at: now, message }, ...events].slice(0, 8);
+        const enabled = event.kind === 'noise' ? device.soundArmed !== false
+          : ['entered', 'exited'].includes(event.kind) ? device.doorArmed !== false : false;
+        if (push && enabled) notification = { id: event.id, message, urgent: event.kind === 'noise' };
+      }
+    }
+
     const command = device.pendingCommand ?? 'none';
     device.pendingCommand = 'none';
     device.pendingCommandAt = null;
     await this.repo.upsertDevice(device);
 
+    // Pi events never invoke contact escalation, CO overrides or automatic session completion.
+    const pushSent = notification ? await createWebPushSender(this.repo)({
+      userId: device.userId, title: 'BathSafe · ' + device.label,
+      body: notification.message, tag: 'pi-' + notification.id, urgent: notification.urgent,
+    }) : 0;
     return {
+      ...(opts.pi ? { piVersion: 1, pushSent } : {}),
       ok: true,
       doorArmed: device.doorArmed ?? true,
       humanSensorArmed: device.humanSensorArmed ?? true,

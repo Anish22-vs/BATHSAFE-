@@ -166,6 +166,13 @@ export interface DeviceRegistration {
   soundArmed?: boolean;
   soundThresholdDb?: number;
   lastSoundDb?: number | null;
+  pi?: {
+    temperatureC?: number | null;
+    humidityPct?: number | null;
+    distanceCm?: number | null;
+    motion?: boolean;
+    events: Array<{ id: string; message: string; at: number; kind: string }>;
+  };
   coThresholdPpm?: number;
   pendingCommand?: DeviceCommand;
   pendingCommandAt?: number | null;

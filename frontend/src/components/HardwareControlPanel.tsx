@@ -285,8 +285,8 @@ export function HardwareControlPanel({
                   <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 4 }}>
                     Door: <strong>{d.doorState ?? 'closed'}</strong> · Human Occupancy:{' '}
                     <strong>{humanPresent ? 'Human Inside' : 'Clear'}</strong> · Sound Level:{' '}
-                    <strong className="mono">{soundDb} dB</strong> · Live CO:{' '}
-                    <strong className="mono">{d.lastPpm ?? 4} ppm</strong> · Sync:{' '}
+                    <strong className="mono">{d.pi ? 'Digital threshold' : soundDb + ' dB'}</strong> · Live CO:{' '}
+                    <strong className="mono">{d.pi ? 'Unmeasured' : (d.lastPpm ?? 4) + ' ppm'}</strong> · Sync:{' '}
                     {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleTimeString() : 'Awaiting ping'}
                   </div>
                 </div>

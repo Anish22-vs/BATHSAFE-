@@ -135,6 +135,7 @@ export function App() {
   const [outbox, setOutbox] = useState<OutboxEmail[]>([]);
   const [smsOutbox, setSmsOutbox] = useState<OutboxSms[]>([]);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
+  const piConnected = devices.some(device => device.pi);
   const [telemetry, setTelemetry] = useState<{
     safetyScore: number;
     optedInContacts: number;
@@ -276,7 +277,7 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     const token = getStoredToken();
-    const pollMs = isActiveLiveState ? 4000 : 15000;
+    const pollMs = piConnected ? 3000 : isActiveLiveState ? 4000 : 15000;
 
     const refreshLive = async () => {
       if (document.hidden) return;
@@ -323,7 +324,7 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisible);
       es?.close();
     };
-  }, [user, isActiveLiveState]);
+  }, [user, isActiveLiveState, piConnected]);
 
   useEffect(() => {
     const onUp = () => setOnline(true);
@@ -1180,6 +1181,31 @@ export function App() {
         )}
         {error && <div className="banner banner-co">{error}</div>}
         {toast && <div className="banner banner-ok">{toast}</div>}
+        {devices.map(d => {
+          if (!d.pi) return null;
+          const stale = !online || !d.lastSeenAt || Date.now() - d.lastSeenAt > 15000;
+          const [latest, ...history] = d.pi.events;
+          return (
+            <section key={d.deviceId} className="card" aria-label="Raspberry Pi alerts">
+              <div className="row-between">
+                <strong>{d.label} · Raspberry Pi</strong>
+                <span className={stale ? 'badge badge-amber' : 'badge badge-green'}>
+                  {stale ? 'Check connection' : 'Online'}
+                </span>
+              </div>
+              <p role="status" aria-live="polite">
+                {latest ? <><strong>{latest.message}</strong> · {new Date(latest.at).toLocaleString()}</> : 'Awaiting first event'}
+              </p>
+              <p>{stale ? 'Last reported' : 'Inferred occupancy'} · {d.humanPresent ? 'Possibly occupied' : 'No entry recorded'}
+                {' · '}{d.pi.temperatureC ?? '—'} °C · {d.pi.humidityPct ?? '—'}% RH · {d.pi.distanceCm ?? '—'} cm</p>
+              <small>Digital sound threshold · CO simulation only · Last sync {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleTimeString() : 'pending'}</small>
+              {history.length > 0 && <details>
+                <summary>Earlier events ({history.length})</summary>
+                <ul>{history.map(item => <li key={item.id}>{new Date(item.at).toLocaleString()} · {item.message}</li>)}</ul>
+              </details>}
+            </section>
+          );
+        })}
 
         {user.elderMode ? (
           <>
@@ -1333,6 +1359,7 @@ export function App() {
                     </button>
                   </div>
 
+                  {!devices[0]?.pi && <>
                   {/* Door→Human & Sound Sensor Live Status */}
                   <div className="card">
                     <div className="eyebrow">ROOM SENSORS</div>
@@ -1367,6 +1394,7 @@ export function App() {
                     />
                   </div>
 
+                  </>}
                   {/* Protection Pipeline */}
                   <div className="card">
                     <SafetyStatusPipeline state={session?.state ?? null} lang={lang} />

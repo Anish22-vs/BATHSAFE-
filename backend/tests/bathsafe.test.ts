@@ -407,6 +407,29 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     expect(hbJson.doorArmed).toBe(false);
     expect(hbJson.coThresholdPpm).toBe(95);
     expect(hbJson.command).toBe('test_siren');
+
+    const piBody = JSON.stringify({
+      deviceId: dev.deviceId, doorState: 'unknown', humanPresent: true,
+      pi: { temperatureC: 28, humidityPct: 55, event: { id: 'b'.repeat(32), kind: 'co_test' }, push: true },
+    });
+    const before = await h.service.getLiveSnapshot(userA.user.id);
+    for (let i = 0; i < 2; i++) {
+      const piRes = await fetch(`${h.baseUrl}/api/devices/heartbeat`, {
+        method: 'POST', body: piBody, headers: {
+          'Content-Type': 'application/json', 'X-Device-Id': dev.deviceId,
+          'X-Timestamp': String(nowSec),
+          'X-Signature': signDeviceRequest(dev.deviceId, nowSec, piBody, dev.secret),
+        },
+      });
+      expect(await piRes.json()).toMatchObject({ ok: true, piVersion: 1, pushSent: 0 });
+    }
+    const after = await h.service.getLiveSnapshot(userA.user.id);
+    const piDevice = after.devices.find(d => d.deviceId === dev.deviceId);
+    expect(piDevice?.pi?.events).toHaveLength(1);
+    expect(piDevice?.lastPpm).toBeNull();
+    expect(after.session?.id).toBe(before.session?.id);
+    expect(after.alerts).toHaveLength(before.alerts.length);
+
   });
 
   it('enforces DDoS rate limiting on burst floods', async () => {

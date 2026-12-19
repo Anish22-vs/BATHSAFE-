@@ -584,6 +584,7 @@ export function createApp(service: BathSafeService, opts: CreateAppOptions): exp
         soundDb: body.soundDb,
         humanPresent: body.humanPresent,
         doorState: body.doorState,
+        pi: body.pi,
       });
       res.json(out);
     } catch (err) {
