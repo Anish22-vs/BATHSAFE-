@@ -1,3 +1,11 @@
+# BathSafe Uno R3 bench prototype
+
+[Six standalone tests with expected output](tests/README.md) · [Final sketch](bathsafe_prototype/bathsafe_prototype.ino) · [All final modules](bathsafe_prototype/) · [Raspberry Pi bridge](../raspberry-pi/README.md)
+
+For the PIR, ultrasonic, microphone and DHT11 build, use the links above. CO is simulated. The alternate examples below use **different pins, hardware and protocols**. Keep their wiring separate.
+
+---
+
 # BathSafe Unified Hardware: Smart Door Sensor + CO Detector
 
 Supports **bidirectional App Control** (arm/disarm door auto-start, adjust CO PPM threshold, ring/silence physical piezo buzzer remotely) over HMAC-SHA256.

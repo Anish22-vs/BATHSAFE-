@@ -24,6 +24,8 @@
 
 ---
 
+**Arduino Uno prototype** · [Step-by-step sensor tests](arduino/tests/README.md) · [Final code](arduino/bathsafe_prototype/bathsafe_prototype.ino) · [Pi setup](raspberry-pi/README.md)
+
 ## Table of Contents
 
 1. [Problem & Key Capabilities](#1-problem--key-capabilities)
@@ -235,7 +237,20 @@ flowchart LR
   Backend --> Dashboard[Web dashboard / push alerts]
 ```
 
-The bench sketch is in `arduino/bathsafe_prototype/`. It is a separate experimental variant, not a replacement for the upstream serial protocol. Install Adafruit DHT and Unified Sensor libraries, select Uno, and use 115200 baud with newline. Wiring: PIR D2, sound DO D5, ultrasonic TRIG D6/ECHO D7, buzzer D8, DHT11 D9, LED D13 through resistor. Use common ground and verify module supply ratings. CO_TEST and CO_RESET are simulation commands only. Entry/exit direction is inferred for a single-person demonstration; sound measures loudness, not screams. The Raspberry Pi bridge forwards events to a compatible deployment. This packaged sketch has not been compiled or bench tested.
+### Test each sensor, then upload the final code
+
+[Follow the Arduino IDE testing guide](arduino/tests/README.md) for wiring, expected Serial Monitor output and troubleshooting. Use an Uno R3 at **115200 baud** with **Newline**.
+
+| Step | Standalone sketch | Pin | Check |
+|---|---|---|---|
+| 1 | [PIR motion](arduino/tests/PIR_Motion/PIR_Motion.ino) | D2 | Motion and clear states after warm-up |
+| 2 | [Ultrasonic](arduino/tests/Ultrasonic/Ultrasonic.ino) | D6 / D7 | Near, gap, clear and invalid echoes |
+| 3 | [Sound](arduino/tests/Sound_DO/Sound_DO.ino) | D5 | Digital threshold crossing |
+| 4 | [DHT11](arduino/tests/DHT11_Climate/DHT11_Climate.ino) | D9 | Temperature and humidity |
+| 5 | [Buzzer and LED](arduino/tests/Indicators/Indicators.ino) | D8 / D13 | Send `B` for two pulses |
+| 6 | [CO simulation](arduino/tests/CO_Demo/CO_Demo.ino) | Serial / D13 | Send `CO_TEST` then `CO_RESET` |
+
+**Final upload** · Open [bathsafe_prototype.ino](arduino/bathsafe_prototype/bathsafe_prototype.ino) with [all six headers in the same folder](arduino/bathsafe_prototype/). Run the [integration test](arduino/tests/README.md#7-final-code-and-integration-test) before connecting the Pi. Physical testing remains pending.
 
 ### Advantages and applications
 
