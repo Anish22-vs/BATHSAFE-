@@ -9,6 +9,12 @@
   <strong>AWS Winter Hackathon</strong> · Hardware integration by <a href="https://github.com/Anish22-vs">Anish Kuchipudi</a>
 </p>
 
+<p align="center">
+  <a href="https://bathsafe-msdo.vercel.app/"><strong>Live BathSafe app</strong></a> &nbsp;·&nbsp;
+  <a href="https://anish-kuchipudi-portfolio.vercel.app/projects/bathsafe.html">Portfolio case study</a> &nbsp;·&nbsp;
+  <a href="https://www.linkedin.com/in/anish-kuchipudi-197359349/">LinkedIn</a>
+</p>
+
 ## How BathSafe works
 
 ![BathSafe flowchart showing room sensors, the Arduino Uno, local indicators, Raspberry Pi, dashboard and trusted contacts](docs/images/bathsafe-prototype-flow.svg)
