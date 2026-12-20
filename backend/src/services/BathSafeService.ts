@@ -1012,7 +1012,7 @@ export class BathSafeService {
     return { ok: true };
   }
 
-  // Never guess who entered a shared room. Only an explicit timer selects a contact list.
+  // A member can claim the timer before entry. Otherwise door entry starts an owner timer.
   private async hubAudience(device: DeviceRegistration) {
     const link = await this.repo.getHubLink(device.userId);
     if (link?.member && link.owner === device.userId && link.deviceId === device.deviceId) {
@@ -1236,10 +1236,7 @@ export class BathSafeService {
     const humanSensorArmed = device.humanSensorArmed ?? true;
     const coThresholdPpm = device.coThresholdPpm ?? 70;
 
-    if ((await this.hubAudience(device)).shared) {
-      return { ok: true, doorArmed, humanSensorArmed, humanPresent: detectedHuman,
-        coThresholdPpm, command, session: null, message: 'Shared doorway recorded. Manage your timer manually.' };
-    }
+
     if (!doorArmed) {
       return {
         ok: true,
@@ -1266,8 +1263,9 @@ export class BathSafeService {
       };
     }
 
+    const audience = await this.hubAudience(device);
     const result = await this.handleDoorSensorEvent(
-      device.userId,
+      audience.recipient ?? device.userId,
       opts.event,
       opts.autoStartDurationSec
     );
@@ -1278,7 +1276,7 @@ export class BathSafeService {
       humanPresent: detectedHuman,
       coThresholdPpm,
       command,
-      session: result.session,
+      session: audience.shared ? null : result.session,
       message: result.message,
     };
   }
@@ -1301,6 +1299,22 @@ export class BathSafeService {
     }
 
     const session = await this.repo.getActiveOrLatestSession(userId);
+    // Latch distress even when no contacts have opted in. Never acknowledge it via a crossing.
+    if (session && !session.soundAlerted && ['Active', 'Grace'].includes(session.state)) {
+      try {
+        await this.repo.updateSessionConditional(
+          { ...session, soundAlerted: true, version: session.version + 1 }, session.version
+        );
+      } catch (err) {
+        if (!(err instanceof OptimisticLockError)) throw err;
+        const current = await this.repo.getSessionById(session.id);
+        if (current && !current.soundAlerted && ['Active', 'Grace'].includes(current.state)) {
+          await this.repo.updateSessionConditional(
+            { ...current, soundAlerted: true, version: current.version + 1 }, current.version
+          );
+        }
+      }
+    }
     const refSessionId = session?.id ?? `sound-${now}`;
     const soundLabel = `${Math.round(soundDb)} dB`;
 
@@ -1560,7 +1574,9 @@ export class BathSafeService {
     const command = device.pendingCommand ?? 'none';
     device.pendingCommand = 'none';
     device.pendingCommandAt = null;
-    const { shared, recipient, startedAt } = await this.hubAudience(device);
+    const audience = await this.hubAudience(device);
+    const { startedAt } = audience;
+    const recipient = audience.recipient ?? (device.doorArmed !== false && piEventToRun?.kind === 'entered' ? device.userId : null);
     const prevTempAlertAt = startedAt && (device.lastTempAlertAt ?? 0) < startedAt ? null : device.lastTempAlertAt;
     const heat = recipient && device.tempArmed !== false && incomingTempC !== undefined &&
       incomingTempC >= (device.tempThresholdC ?? 42) && (!prevTempAlertAt || now - prevTempAlertAt > 120_000);
@@ -1574,12 +1590,15 @@ export class BathSafeService {
     const tempThresholdC = device.tempThresholdC ?? 42;
     const coThresholdPpm = device.coThresholdPpm ?? 70;
 
-    if (piEventToRun && recipient) {
+    if (piEventToRun && (piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited')) {
+      // Preserve an existing claim. An unclaimed shared hub defaults to its owner on entry.
+      if (doorArmed && !heat && (recipient || piEventToRun.kind === 'entered')) {
+        await this.handleDoorSensorEvent(recipient ?? device.userId, piEventToRun.kind);
+      }
+    } else if (piEventToRun && recipient) {
       if (piEventToRun.kind === 'co_test') {
         await this.triggerCoAlarm(recipient, 'pi_gateway', opts.ppmReading ?? 150);
         pushSent = 1;
-      } else if ((piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited') && doorArmed && !shared) {
-        await this.handleDoorSensorEvent(recipient, piEventToRun.kind);
       } else if ((piEventToRun.kind === 'noise' || piEventToRun.kind === 'noise_test') && soundArmed) {
         await this.triggerSoundDistress(recipient, opts.soundDb ?? 88, device.deviceId);
         pushSent = 1;
@@ -1676,7 +1695,7 @@ export class BathSafeService {
   /**
    * Zero-Phone-Needed Bathroom Entry / Exit Door Sensor:
    * - 'entered': automatically arms BathSafe timer without needing the user to carry or tap their phone.
-   * - 'exited': triggers a gentle reminder outside the door so the elder taps "I'm done" (door alone never proves safe exit).
+   * - An inferred exit can close only an active, unexpired timer without alerts.
    */
   async handleDoorSensorEvent(
     userId: string,
@@ -1692,7 +1711,7 @@ export class BathSafeService {
         return { session: active, message: 'BathSafe session already active.' };
       }
       const created = await this.startSession(userId, {
-        durationSec: autoStartDurationSec,
+        durationSec: autoStartDurationSec ?? 900,
         isDemo: autoStartDurationSec !== undefined && autoStartDurationSec <= 30,
         triggerSource: 'door_sensor',
       });
@@ -1703,10 +1722,18 @@ export class BathSafeService {
     }
 
     if (active && active.state !== 'Closed' && active.state !== 'SafetyConfirmed') {
-      const completed = await this.completeSession(userId, active.id);
+      // A concurrent alarm changes the version and prevents this conditional close.
+      const now = Date.now();
+      if (active.state !== 'Active' || active.expiresAt <= now || active.coTriggered ||
+          active.soundAlerted || active.alertedContactIds.length > 0) {
+        return { session: active, message: 'Exit recorded. Check the alert and confirm manually.' };
+      }
+      const completed = { ...transitionComplete(active, now).session, completedByDoor: true };
+      await this.repo.updateSessionConditional(completed, active.version);
+      await this.scheduler.cancelForTag?.(active.id, active.scheduleTag);
       return {
         session: completed,
-        message: 'Bathroom exit / empty detected — BathSafe automatically marked "I’m out" and stopped the timer.',
+        message: 'I’m done — exit detected and timer stopped.',
       };
     }
     return { session: active, message: 'Door exit logged (no open bath session).' };

@@ -935,8 +935,8 @@ export function App() {
       return (
         <div>
           <div className="eyebrow">{t.eyebrowClosed}</div>
-          <h1 className="hero-title">{t.heroClosedTitle}</h1>
-          <p className="hero-subtitle">{t.heroClosedSub}</p>
+          <h1 className="hero-title">{session?.completedByDoor ? "I’m done" : t.heroClosedTitle}</h1>
+          <p className="hero-subtitle">{session?.completedByDoor ? "Exit detected · Timer stopped" : t.heroClosedSub}</p>
 
           <div className="forest-card">
             <div
@@ -1203,12 +1203,15 @@ export function App() {
         {error && <div className="banner banner-co">{error}</div>}
         {toast && <div className="banner banner-ok">{toast}</div>}
 
+        {session?.state === 'Active' && session.soundAlerted && (
+          <p role="alert" className="card">Sound alert recorded. Exit will keep this timer running. Confirm manually when safe.</p>
+        )}
         {devices.filter(d => d.sharedTimer).map(d => (
           <div className="card" role="status" key={d.deviceId}>
             <strong>Shared hub · {d.label}</strong>
             <p>{d.sharedTimer === 'busy' ? 'Another account is using this hub. Wait until their timer ends.' :
-              d.sharedTimer === 'mine' ? 'Your timer is active. Alerts use your contacts. Finish your timer manually.' :
-              'Start your timer before entering. Without a timer, shared sensor events appear here without contacting anyone.'}</p>
+              d.sharedTimer === 'mine' ? 'Your timer is active. Alerts use your contacts. An exit stops a timer with no alerts.' :
+              'Door entry starts a 15-minute timer for the owner. Members must start their own timer before entering to use their contacts.'}</p>
           </div>
         ))}
         {user.elderMode ? (

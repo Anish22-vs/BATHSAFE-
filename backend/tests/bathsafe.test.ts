@@ -731,14 +731,15 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     expect(soundAlerts.some((a) => a.channel === 'ses_email' || a.channel === 'sns_email')).toBe(true);
     expect(soundAlerts.some((a) => a.channel === 'sns_sms' || a.channel === 'aws_voice')).toBe(false);
 
-    // 3. Door/Motion empty -> automatically marks "I'm out" (Closed)
+    // 3. A sound alert requires manual confirmation even after an exit.
     const exitRes = await signAndPost('/api/door-sensor/device', {
       deviceId,
       event: 'exited',
       humanPresent: false,
     });
     expect(exitRes.status).toBe(200);
-    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
+    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Active');
+    await h.service.completeSession(reg.user.id, enteredSession.id);
 
     // 4. High Temperature alert -> stops active timer AND sends Email + Voice Call to emergency contacts
     await h.service.startSession(reg.user.id, { durationSec: 900, isDemo: false });
@@ -851,7 +852,6 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     await expect(h.service.controlDevice(member, deviceId, { soundArmed: false })).rejects.toThrow();
     await expect(h.service.rotateDeviceSecret(member, deviceId)).rejects.toThrow();
     await expect(h.service.registerDevice(member, deviceId, 'Overwrite')).rejects.toThrow();
-    await event('entered');
     await event('noise');
     expect(Object.keys(h.repo.sessions)).toHaveLength(0);
     const view = await h.service.getBootstrap(member);
@@ -866,7 +866,9 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     await event('noise');
     expect(sounds()).toEqual([second]);
     await h.service.completeSession(member, timer.id);
-    const next = await h.service.startSession(owner, { isDemo: false });
+    await event('entered');
+    const next = (await h.service.getActiveOrLatestSession(owner))!;
+    expect(next.durationSec).toBe(900);
     await event('noise');
     expect(sounds().sort()).toEqual([first, second].sort());
     await event('co_test');
@@ -893,6 +895,34 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     expect(Object.keys(h.repo.sessions)).toHaveLength(1);
     await h.service.leaveHub(b.user.id);
     expect(await h.repo.getHubLink(a.user.id)).toBeNull();
+  });
+
+  it('starts 15 minutes on Pi entry, ignores duplicates and closes only a clean timer', async () => {
+    const h = await createHarness();
+    cleanups.push(h.close);
+    const { user } = await h.service.loginWithGoogleCode('google-preview:door@gmail.com', 'https://example.org');
+    const { deviceId, secret } = await h.service.registerDevice(user.id, 'door-pi', 'Bathroom');
+    async function send(kind: 'entered' | 'exited' | 'co_test', id = crypto.randomUUID()) {
+      const pi = { event: { kind, id } };
+      const rawBody = JSON.stringify({ deviceId, pi });
+      const ts = Math.floor(Date.now() / 1000);
+      await h.service.handleDeviceHeartbeat({ deviceId, timestampSec: ts, rawBody, pi,
+        signatureHex: signDeviceRequest(deviceId, ts, rawBody, secret) });
+      return h.service.getActiveOrLatestSession(user.id);
+    }
+    await h.service.controlDevice(user.id, deviceId, { doorArmed: false });
+    expect(await send('entered')).toBeNull();
+    await h.service.controlDevice(user.id, deviceId, { doorArmed: true });
+    const id = crypto.randomUUID();
+    const first = (await send('entered', id))!;
+    expect(first.durationSec).toBe(900);
+    expect(first.expiresAt - first.startedAt).toBe(900000);
+    expect((await send('entered'))?.id).toBe(first.id);
+    expect(await send('exited')).toMatchObject({ state: 'Closed', completedByDoor: true });
+    expect((await send('entered', id))?.state).toBe('Closed');
+    await send('entered');
+    await send('co_test');
+    expect((await send('exited'))?.state).toBe('CoAlarm');
   });
 
 });

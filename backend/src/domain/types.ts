@@ -106,6 +106,8 @@ export interface BathSession {
   coTriggered: boolean;
   coSource: 'none' | 'web_simulator' | 'aws_iot_core' | 'arduino_webhook' | 'pi_gateway';
   coPpmReading: number | null;
+  soundAlerted?: boolean;
+  completedByDoor?: boolean;
   triggerSource?: 'manual' | 'door_sensor' | 'door_human_sensor' | 'sound_detector' | 'temp_sensor' | 'alexa' | 'smartwatch' | 'routine';
   graceReminderCount?: number;
   emergencyDialedNumber?: string | null;

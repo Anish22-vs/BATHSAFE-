@@ -1,0 +1,155 @@
+diff --git a/backend/src/domain/types.ts b/backend/src/domain/types.ts
+index 609449f..62cc3b8 100644
+--- a/backend/src/domain/types.ts
++++ b/backend/src/domain/types.ts
+@@ -107,4 +107,6 @@ export interface BathSession {
+   coSource: 'none' | 'web_simulator' | 'aws_iot_core' | 'arduino_webhook' | 'pi_gateway';
+   coPpmReading: number | null;
++  soundAlerted?: boolean;
++  completedByDoor?: boolean;
+   triggerSource?: 'manual' | 'door_sensor' | 'door_human_sensor' | 'sound_detector' | 'temp_sensor' | 'alexa' | 'smartwatch' | 'routine';
+   graceReminderCount?: number;
+diff --git a/backend/src/services/BathSafeService.ts b/backend/src/services/BathSafeService.ts
+index a262f10..2c963b3 100644
+--- a/backend/src/services/BathSafeService.ts
++++ b/backend/src/services/BathSafeService.ts
+@@ -1178,4 +1178,20 @@ export class BathSafeService {
+
+     const session = await this.repo.getActiveOrLatestSession(userId);
++    // Latch distress even when no contacts have opted in. Never acknowledge it via a crossing.
++    if (session && !session.soundAlerted && ['Active', 'Grace'].includes(session.state)) {
++      try {
++        await this.repo.updateSessionConditional(
++          { ...session, soundAlerted: true, version: session.version + 1 }, session.version
++        );
++      } catch (err) {
++        if (!(err instanceof OptimisticLockError)) throw err;
++        const current = await this.repo.getSessionById(session.id);
++        if (current && !current.soundAlerted && ['Active', 'Grace'].includes(current.state)) {
++          await this.repo.updateSessionConditional(
++            { ...current, soundAlerted: true, version: current.version + 1 }, current.version
++          );
++        }
++      }
++    }
+     const refSessionId = session?.id ?? `sound-${now}`;
+     const soundLabel = `${Math.round(soundDb)} dB`;
+@@ -1463,5 +1479,6 @@ export class BathSafeService {
+         await this.triggerCoAlarm(device.userId, 'pi_gateway', opts.ppmReading ?? 150);
+         pushSent = 1;
+-      } else if ((piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited') && doorArmed) {
++      } else if ((piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited') && doorArmed &&
++        !(tempArmed && incomingTempC !== undefined && incomingTempC >= tempThresholdC)) {
+         await this.handleDoorSensorEvent(device.userId, piEventToRun.kind);
+       } else if ((piEventToRun.kind === 'noise' || piEventToRun.kind === 'noise_test') && soundArmed) {
+@@ -1564,5 +1581,5 @@ export class BathSafeService {
+    * Zero-Phone-Needed Bathroom Entry / Exit Door Sensor:
+    * - 'entered': automatically arms BathSafe timer without needing the user to carry or tap their phone.
+-   * - 'exited': triggers a gentle reminder outside the door so the elder taps "I'm done" (door alone never proves safe exit).
++   * - An inferred exit can close only an active, unexpired timer without alerts.
+    */
+   async handleDoorSensorEvent(
+@@ -1580,5 +1597,5 @@ export class BathSafeService {
+       }
+       const created = await this.startSession(userId, {
+-        durationSec: autoStartDurationSec,
++        durationSec: autoStartDurationSec ?? 900,
+         isDemo: autoStartDurationSec !== undefined && autoStartDurationSec <= 30,
+         triggerSource: 'door_sensor',
+@@ -1599,5 +1616,13 @@ export class BathSafeService {
+
+     if (active && active.state !== 'Closed' && active.state !== 'SafetyConfirmed') {
+-      const completed = await this.completeSession(userId, active.id);
++      // A concurrent alarm changes the version and prevents this conditional close.
++      const now = Date.now();
++      if (active.state !== 'Active' || active.expiresAt <= now || active.coTriggered ||
++          active.soundAlerted || active.alertedContactIds.length > 0) {
++        return { session: active, message: 'Exit recorded. Check the alert and confirm manually.' };
++      }
++      const completed = { ...transitionComplete(active, now).session, completedByDoor: true };
++      await this.repo.updateSessionConditional(completed, active.version);
++      await this.scheduler.cancelForTag?.(active.id, active.scheduleTag);
+       await this.notifier.sendUserSensorAlert(
+         user,
+@@ -1610,5 +1635,5 @@ export class BathSafeService {
+       return {
+         session: completed,
+-        message: 'Bathroom exit / empty detected — BathSafe automatically marked "I’m out" and stopped the timer.',
++        message: 'I’m done — exit detected and timer stopped.',
+       };
+     }
+diff --git a/backend/tests/bathsafe.test.ts b/backend/tests/bathsafe.test.ts
+index 7aacaab..7133b22 100644
+--- a/backend/tests/bathsafe.test.ts
++++ b/backend/tests/bathsafe.test.ts
+@@ -732,5 +732,5 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
+     expect(soundAlerts.some((a) => a.channel === 'sns_sms' || a.channel === 'aws_voice')).toBe(false);
+
+-    // 3. Door/Motion empty -> automatically marks "I'm out" (Closed)
++    // 3. A sound alert requires manual confirmation even after an exit.
+     const exitRes = await signAndPost('/api/door-sensor/device', {
+       deviceId,
+@@ -739,5 +739,6 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
+     });
+     expect(exitRes.status).toBe(200);
+-    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
++    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Active');
++    await h.service.completeSession(reg.user.id, enteredSession.id);
+
+     // 4. High Temperature alert -> stops active timer AND sends Email + Voice Call to emergency contacts
+@@ -816,3 +817,31 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
+     expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
+   });
++  it('starts 15 minutes on Pi entry, ignores duplicates and closes only a clean timer', async () => {
++    const h = await createHarness();
++    cleanups.push(h.close);
++    const { user } = await h.service.loginWithGoogleCode('google-preview:door@gmail.com', 'https://example.org');
++    const { deviceId, secret } = await h.service.registerDevice(user.id, 'door-pi', 'Bathroom');
++    async function send(kind: 'entered' | 'exited' | 'co_test', id = crypto.randomUUID()) {
++      const pi = { event: { kind, id } };
++      const rawBody = JSON.stringify({ deviceId, pi });
++      const ts = Math.floor(Date.now() / 1000);
++      await h.service.handleDeviceHeartbeat({ deviceId, timestampSec: ts, rawBody, pi,
++        signatureHex: signDeviceRequest(deviceId, ts, rawBody, secret) });
++      return h.service.getActiveOrLatestSession(user.id);
++    }
++    await h.service.controlDevice(user.id, deviceId, { doorArmed: false });
++    expect(await send('entered')).toBeNull();
++    await h.service.controlDevice(user.id, deviceId, { doorArmed: true });
++    const id = crypto.randomUUID();
++    const first = (await send('entered', id))!;
++    expect(first.durationSec).toBe(900);
++    expect(first.expiresAt - first.startedAt).toBe(900000);
++    expect((await send('entered'))?.id).toBe(first.id);
++    expect(await send('exited')).toMatchObject({ state: 'Closed', completedByDoor: true });
++    expect((await send('entered', id))?.state).toBe('Closed');
++    await send('entered');
++    await send('co_test');
++    expect((await send('exited'))?.state).toBe('CoAlarm');
++  });
++
+ });
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+index 9ef291e..cc0c744 100644
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -947,6 +947,6 @@ export function App() {
+         <div>
+           <div className="eyebrow">{t.eyebrowClosed}</div>
+-          <h1 className="hero-title">{t.heroClosedTitle}</h1>
+-          <p className="hero-subtitle">{t.heroClosedSub}</p>
++          <h1 className="hero-title">{session?.completedByDoor ? "I’m done" : t.heroClosedTitle}</h1>
++          <p className="hero-subtitle">{session?.completedByDoor ? "Exit detected · Timer stopped" : t.heroClosedSub}</p>
+
+           <div className="forest-card">
+diff --git a/frontend/src/types.ts b/frontend/src/types.ts
+index 9de8c3c..3eb2c7c 100644
+--- a/frontend/src/types.ts
++++ b/frontend/src/types.ts
+@@ -61,4 +61,6 @@ export interface BathSession {
+   coSource: 'none' | 'web_simulator' | 'aws_iot_core' | 'arduino_webhook' | 'pi_gateway';
+   coPpmReading: number | null;
++  soundAlerted?: boolean;
++  completedByDoor?: boolean;
+   triggerSource?: 'manual' | 'door_sensor' | 'door_human_sensor' | 'sound_detector' | 'temp_sensor' | 'alexa' | 'smartwatch' | 'routine';
+   graceReminderCount?: number;

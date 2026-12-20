@@ -32,7 +32,7 @@ export function HubSharing({ devices, refresh }: { devices: DeviceInfo[]; refres
     <div className="eyebrow">Household access</div>
     <h2 style={{ margin: 0 }}>{active ? 'Shared hub · ' + linked?.label : 'Share a sensor hub'}</h2>
     <p>Both people can see room readings and new events, including entry and exit. Contacts stay private.
-      Start and finish your own timer manually. Only the active timer gets sensor alerts.</p>
+      Entry starts 15 minutes for the owner. Members must start their own timer first to use their contacts. A clean exit stops the timer.</p>
     {!active && hubs.length > 0 && <form style={{ display: 'grid', gap: 8 }} onSubmit={e => {
       e.preventDefault();
       void perform(async () => setIssued(await api.inviteHub(deviceId, email.trim())));
