@@ -214,7 +214,9 @@ export function App() {
   const loadDashboard = useCallback(async () => {
     if (!getStoredToken()) return;
     try {
+      const accountToken = getStoredToken();
       const data = await api.bootstrap();
+      if (accountToken !== getStoredToken()) return;
       setUser(data.user);
       setContacts(data.contacts);
       setSession(data.session);
@@ -248,13 +250,19 @@ export function App() {
     if (window.location.pathname === '/auth/callback') {
       const params = new URLSearchParams(window.location.search);
       const code = params.get('code');
+      const state = sessionStorage.getItem('bathsafe.oauth.state');
+      sessionStorage.removeItem('bathsafe.oauth.state');
+      window.history.replaceState({}, '', '/');
+      if (!state || params.get('state') !== state || !code) {
+        setError('Google sign-in expired or was cancelled. Please sign in again.');
+        return;
+      }
       if (code) {
         setBusy(true);
         void api
           .googleCallback(code, `${window.location.origin}/auth/callback`)
           .then(async (res) => {
             setStoredToken(res.token);
-            window.history.replaceState({}, '', '/');
             await loadDashboard();
           })
           .catch((err: Error) => setError(err.message))
@@ -286,6 +294,7 @@ export function App() {
       if (document.hidden) return;
       try {
         const liveRes = await api.live();
+        if (token !== getStoredToken()) return;
         setOnline(true);
         setSession(liveRes.session);
         setAlerts(liveRes.alerts);
@@ -399,6 +408,7 @@ export function App() {
   }, [session?.state]);
 
   function handleLogout() {
+    setError(null);
     setProvisionedSecret(null);
     setContacts([]);
     setHistory([]);
@@ -716,6 +726,7 @@ export function App() {
   if (!user) {
     return (
       <AuthScreen
+        callbackError={error}
         fontScale={fontScale}
         onFontScaleChange={setFontScale}
         onAuthenticated={async (token, demoDevice) => {
@@ -1013,7 +1024,7 @@ export function App() {
 
           <button
             className={`btn btn-lime ${user.elderMode ? 'elder-btn-mega' : 'btn-full'}`}
-            disabled={busy || !online}
+            disabled={busy || !online || devices.some(d => d.sharedTimer === 'busy')}
             onClick={() => handleStartBath(effectiveDuration, demoTimerSec > 0)}
           >
             <ArrowRight size={user.elderMode ? 24 : 18} />

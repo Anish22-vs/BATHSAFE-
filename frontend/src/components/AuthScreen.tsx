@@ -5,21 +5,16 @@ import { FontScale, FontScaleControl } from './FontScaleControl';
 
 interface AuthScreenProps {
   onAuthenticated: (token: string, demoDevice?: { deviceId: string; secret: string }) => Promise<void>;
+  callbackError?: string | null;
   fontScale: FontScale;
   onFontScaleChange: (next: FontScale) => void;
 }
 
 type AuthView = 'login' | 'register' | 'forgot' | 'reset';
 
-const SAMPLE_GOOGLE_ACCOUNTS = [
-  { email: 'asha.elder@gmail.com', label: 'Asha Devi (Personal Gmail)' },
-  { email: 'rahul.caregiver@gmail.com', label: 'Rahul Sharma (Caregiver Gmail)' },
-];
-
-export function AuthScreen({ onAuthenticated, fontScale, onFontScaleChange }: AuthScreenProps) {
+export function AuthScreen({ callbackError, onAuthenticated, fontScale, onFontScaleChange }: AuthScreenProps) {
   const [view, setView] = useState<AuthView>('login');
   const [googleEnabled, setGoogleEnabled] = useState(false);
-  const [showGoogleModal, setShowGoogleModal] = useState(false);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -29,10 +24,10 @@ export function AuthScreen({ onAuthenticated, fontScale, onFontScaleChange }: Au
 
   const [resetCode, setResetCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [googleEmailInput, setGoogleEmailInput] = useState('');
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(callbackError ?? null);
+  useEffect(() => { if (callbackError) setError(callbackError); }, [callbackError]);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [previewOutboxCode, setPreviewOutboxCode] = useState<string | null>(null);
 
@@ -46,33 +41,19 @@ export function AuthScreen({ onAuthenticated, fontScale, onFontScaleChange }: Au
   async function handleGoogleClick() {
     setError(null);
     const redirectUri = `${window.location.origin}/auth/callback`;
-    if (googleEnabled) {
-      try {
-        const res = await api.googleAuthUrl(redirectUri);
-        window.location.href = res.url;
-        return;
-      } catch {
-        // Fallback to account modal if redirect construction fails
-      }
+    if (!googleEnabled) {
+      setError('Google sign-in is unavailable on this deployment. Ask the project owner to configure Google OAuth.');
+      return;
     }
-    setShowGoogleModal(true);
-  }
-
-  async function signInWithGoogleEmail(selectedEmail: string) {
-    setBusy(true);
-    setError(null);
     try {
-      const res = await api.googleCallback(
-        `google-preview:${selectedEmail.trim()}`,
-        `${window.location.origin}/auth/callback`
-      );
-      setShowGoogleModal(false);
-      await onAuthenticated(res.token);
-    } catch (err) {
-      setShowGoogleModal(false);
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
+      const res = await api.googleAuthUrl(redirectUri);
+      const url = new URL(res.url);
+      const state = crypto.randomUUID();
+      sessionStorage.setItem('bathsafe.oauth.state', state);
+      url.searchParams.set('state', state);
+      window.location.assign(url.href);
+    } catch {
+      setError('Unable to start Google sign-in. Please try again.');
     }
   }
 
@@ -443,60 +424,6 @@ export function AuthScreen({ onAuthenticated, fontScale, onFontScaleChange }: Au
       <footer className="auth-footer-meta">
         End-to-end encrypted contacts • Server-side timers • BathSafe does not detect gas or dispatch 112 directly.
       </footer>
-
-      {showGoogleModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card">
-            <h3 style={{ marginTop: 0 }}>Sign in with Google</h3>
-            <p style={{ fontSize: '0.86rem', color: 'var(--text-muted)' }}>
-              {googleEnabled
-                ? 'Choose a Google account to sign in.'
-                : 'Google Cloud OAuth Client ID is not configured on this server yet. In preview mode you can choose/enter a Gmail address; on live AWS, configure Cognito Google IdP or use Email Sign In / Create Account.'}
-            </p>
-            <div className="form-grid" style={{ marginBottom: 14 }}>
-              {SAMPLE_GOOGLE_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.email}
-                  type="button"
-                  className="list-item row-between"
-                  style={{ cursor: 'pointer', color: 'var(--text)', width: '100%' }}
-                  onClick={() => signInWithGoogleEmail(acc.email)}
-                >
-                  <span>
-                    <strong>{acc.label}</strong>
-                    <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{acc.email}</div>
-                  </span>
-                  <span className="badge badge-green">Continue →</span>
-                </button>
-              ))}
-            </div>
-            <form
-              className="form-grid"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (googleEmailInput.trim()) void signInWithGoogleEmail(googleEmailInput);
-              }}
-            >
-              <input
-                className="input"
-                type="email"
-                placeholder="Enter your Gmail (e.g. name@gmail.com)"
-                value={googleEmailInput}
-                onChange={(e) => setGoogleEmailInput(e.target.value)}
-                required
-              />
-              <div className="row-between">
-                <button type="button" className="btn" onClick={() => setShowGoogleModal(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  Continue
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

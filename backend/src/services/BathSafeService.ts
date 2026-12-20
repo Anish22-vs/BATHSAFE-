@@ -1016,7 +1016,8 @@ export class BathSafeService {
   private async hubAudience(device: DeviceRegistration) {
     const link = await this.repo.getHubLink(device.userId);
     if (link?.member && link.owner === device.userId && link.deviceId === device.deviceId) {
-      return { shared: true, recipient: (await this.linkedTimer(link))?.userId ?? null };
+      const timer = await this.linkedTimer(link);
+      return { shared: true, recipient: timer?.userId ?? null, startedAt: timer?.startedAt };
     }
     return { shared: false, recipient: device.userId };
   }
@@ -1559,8 +1560,8 @@ export class BathSafeService {
     const command = device.pendingCommand ?? 'none';
     device.pendingCommand = 'none';
     device.pendingCommandAt = null;
-    const prevTempAlertAt = device.lastTempAlertAt ?? null;
-    const { shared, recipient } = await this.hubAudience(device);
+    const { shared, recipient, startedAt } = await this.hubAudience(device);
+    const prevTempAlertAt = startedAt && (device.lastTempAlertAt ?? 0) < startedAt ? null : device.lastTempAlertAt;
     const heat = recipient && device.tempArmed !== false && incomingTempC !== undefined &&
       incomingTempC >= (device.tempThresholdC ?? 42) && (!prevTempAlertAt || now - prevTempAlertAt > 120_000);
     if (heat) device.lastTempAlertAt = now;
