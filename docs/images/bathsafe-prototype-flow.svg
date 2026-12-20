@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="420" viewBox="0 0 1120 420" role="img" aria-labelledby="title desc">
+  <title id="title">BathSafe prototype flowchart</title>
+  <desc id="desc">The Arduino Uno reads motion, distance, sound, temperature and humidity. It drives the buzzer and LED and sends events over USB to a Raspberry Pi. The Pi sends signed requests to the web dashboard, which manages check-ins and alerts.</desc>
+  <defs>
+    <marker id="arrow" orient="auto" markerWidth="8" markerHeight="8" refX="6" refY="4"><path d="M0 0 7 4 0 8Z" fill="#b9de8c"/></marker>
+    <style>
+      text{font-family:'Liberation Sans',Arial,sans-serif}
+      .tag{font-size:15px;letter-spacing:2px;font-weight:bold;fill:#c5ed99}
+      .name{font-size:26px;font-weight:bold;fill:#f6faee}
+      .body{font-size:19px;fill:#d1e5da}
+      .line{stroke:#b9de8c;stroke-width:2.5;fill:none;marker-end:url(#arrow)}
+      .box{fill:#163e32;stroke:#416759;stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="1120" height="420" rx="24" fill="#09291f"/>
+  <g class="box">
+    <rect x="26" y="26" width="298" height="166" rx="16"/>
+    <rect x="410" y="26" width="300" height="166" rx="16"/>
+    <rect x="796" y="26" width="298" height="166" rx="16"/>
+    <rect x="26" y="254" width="298" height="140" rx="16"/>
+    <rect x="410" y="254" width="300" height="140" rx="16"/>
+  </g>
+  <rect x="796" y="254" width="298" height="140" rx="16" fill="#d4efa3"/>
+  <g class="line">
+    <path d="M324 109H401"/><path d="M710 109H787"/><path d="M560 192V222H175V245"/>
+    <path d="M945 192V245"/><path d="M796 324H719"/>
+  </g>
+  <g class="tag">
+    <text x="48" y="58">01 · SENSE</text><text x="432" y="58">02 · PROCESS</text><text x="818" y="58">03 · FORWARD</text>
+    <text x="432" y="288">NOTIFICATIONS</text><text x="48" y="288">LOCAL FEEDBACK</text>
+    <text x="367" y="95" text-anchor="middle">I/O</text><text x="753" y="95" text-anchor="middle">USB</text>
+    <text x="959" y="229" font-size="13">HTTPS</text>
+  </g>
+  <g class="name">
+    <text x="48" y="94">Room sensors</text><text x="432" y="94">Arduino Uno</text><text x="818" y="94">Raspberry Pi</text>
+    <text x="432" y="323">Trusted contacts</text><text x="48" y="323">Buzzer and LED</text>
+  </g>
+  <g class="body">
+    <text x="48" y="125">PIR and ultrasonic range</text><text x="48" y="152">Sound threshold and DHT11</text>
+    <text x="432" y="125">Infer entry and exit</text><text x="432" y="152">Simulate CO for testing</text>
+    <text x="818" y="125">Parse serial events</text><text x="818" y="152">Sign dashboard updates</text>
+    <text x="432" y="353">Receive configured alerts</text><text x="432" y="377">when a check-in is overdue</text>
+    <text x="48" y="353">Signal crossings and alarms</text><text x="48" y="377">even without internet</text>
+  </g>
+  <g fill="#113327">
+    <text x="818" y="288" font-size="15" font-weight="bold" letter-spacing="2">04 · CHECK IN</text>
+    <text x="818" y="323" font-size="26" font-weight="bold">BathSafe dashboard</text>
+    <text x="818" y="353" font-size="19">Show readings and events</text><text x="818" y="377" font-size="19">Manage timers and alerts</text>
+  </g>
+</svg>

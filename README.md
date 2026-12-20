@@ -1,30 +1,72 @@
 <p align="center">
-  <img src="frontend/public/bathsafe-logo.jpg" alt="BathSafe Logo" width="110" style="border-radius: 22px;" />
+  <img src="frontend/public/bathsafe-logo.jpg" width="88" alt="BathSafe logo">
 </p>
 
-<h1 align="center">BathSafe — Someone notices if you don't come out</h1>
-
-<p align="center">
-  <strong>Zero-phone, elder-accessible bathroom safety check-in, carbon monoxide (CO) hazard override, and multi-channel AWS Serverless + Vercel PWA platform.</strong>
-</p>
+<h1 align="center">BathSafe — Someone notices if you don’t come out</h1>
 
 <p align="center">
-  <img alt="AWS Serverless" src="https://img.shields.io/badge/AWS-Serverless%20(ap--southeast--2)-113327?style=flat-square" />
-  <img alt="Frontend" src="https://img.shields.io/badge/React%2019-PWA%20%2B%20Web%20Push-0b241b?style=flat-square" />
-  <img alt="IaC" src="https://img.shields.io/badge/Terraform-68%20Resources-4c5a52?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/Tests-10%2F10%20Passing-1b5e20?style=flat-square" />
-  <img alt="Load" src="https://img.shields.io/badge/1%2C000%20Concurrent%20Users-4%2C436%20req%2Fs-113327?style=flat-square" />
+  A bathroom check-in system built with an Arduino Uno, a Raspberry Pi and a web dashboard.<br>
+  <strong>Hack With Hyderabad 4.0</strong> · Hardware integration by <a href="https://github.com/Anish22-vs">Anish Kuchipudi</a>
 </p>
 
+## How BathSafe works
+
+![BathSafe flowchart showing room sensors, the Arduino Uno, local indicators, Raspberry Pi, dashboard and trusted contacts](docs/images/bathsafe-prototype-flow.svg)
+
+A doorway crossing starts a **15-minute check-in** in this repository’s Pi integration. A clean exit ends the timer and displays **I’m done**. After a sound or simulated CO alert, an exit alone cannot clear the alert. If the timer expires, BathSafe asks for confirmation before escalating to trusted contacts.
+
+## Hardware prototype
+
+| Before Raspberry Pi integration | After Raspberry Pi integration |
+| :---: | :---: |
+| ![Original Arduino Uno bench wiring with the Pi beside the breadboard](docs/images/hardware-prototype.webp) | ![Mounted BathSafe prototype with Arduino Uno, breadboard, sensors and Raspberry Pi gateway](docs/images/hardware-integrated.webp) |
+| Testing sensors, LED and buzzer on the bench | Sending Uno events through the Pi to the web dashboard |
+
+## Dashboard and gateway
+
+| 15-minute check-in | Room sensors |
+| :---: | :---: |
+| ![Guest dashboard with 15 minutes selected and the Start Session button](docs/images/bathsafe-timer.jpg) | ![Guest dashboard showing example motion, temperature, sound and simulated CO values](docs/images/bathsafe-sensors.jpg) |
+
 <p align="center">
-  <img src="docs/images/bathsafe-aws-architecture.png" alt="BathSafe Serverless Cloud & Smart Sensor Architecture Diagram" width="100%" />
+  <img src="docs/images/bathsafe-flow.jpg" width="576" alt="Guest dashboard showing the safety pipeline from sensor input to family alerts">
 </p>
+
+These screenshots show the live app’s guest dashboard with sample data. The Uno estimates occupancy from motion and distance. Its microphone reports a threshold crossing, and **CO events are simulated**.
+
+<details>
+<summary><strong>Raspberry Pi terminal · View the recorded test events</strong></summary>
+
+![Raspberry Pi bridge log with heartbeats and dashboard acknowledgements for a CO test, reset, sound, entry and exit](docs/images/pi-events.webp)
+
+The dashboard acknowledged the Pi’s heartbeat, simulated CO test and reset, sound events, entries and exits. The log confirms receipt by the server. Phone and email delivery need separate verification.
+
+</details>
+
+## Project links
+
+**[Open BathSafe](https://bathsafe-msdo.vercel.app/)** · **[Project report](BathSafe_Complete_Project_Report.pdf)** · **[Anish’s portfolio](https://anish-kuchipudi-portfolio.vercel.app/#projects)** · **[Team repository](https://github.com/bhargavv2/bathsafe)**
+<!-- Demo video: add [Watch the demo](VIDEO_URL) to the line above. -->
+
+| Explore | Resources |
+| --- | --- |
+| Hardware | [Six sensor tests](arduino/tests/README.md) · [Final Uno sketch](arduino/bathsafe_prototype/bathsafe_prototype.ino) · [Sensor modules](arduino/bathsafe_prototype/) |
+| Raspberry Pi | [Setup and pairing](raspberry-pi/README.md) · [Python bridge](raspberry-pi/bridge.py) · [Bridge tests](raspberry-pi/test_bridge.py) |
+| Application | [Frontend](frontend/) · [Backend](backend/) · [Household access](HOUSEHOLD.md) · [Door timer integration](integrations/door/README.md) |
+| Architecture | [AWS architecture](docs/images/bathsafe-aws-architecture.png) · [Safety workflow](docs/images/bathsafe-safety-workflow.png) · [Terraform](infra/terraform/) · [CI checks](https://github.com/Anish22-vs/BATHSAFE-/actions) |
+
+The live app runs from the team repository. Its deployed features can differ from this version.
+
+<details>
+<summary><strong>View the AWS serverless and hardware architecture</strong></summary>
+
+![BathSafe serverless cloud and smart sensor architecture](docs/images/bathsafe-aws-architecture.png)
+
+</details>
 
 > **Safety Notice:** BathSafe is a safety check-in and alerting aid. It does **not** physically sense gas, detect unconsciousness, or dispatch emergency services (`112`) autonomously. A silent or absent hardware sensor never proves absence of CO hazard or medical distress.
 
 ---
-
-**Arduino Uno prototype** · [Step-by-step sensor tests](arduino/tests/README.md) · [Final code](arduino/bathsafe_prototype/bathsafe_prototype.ino) · [Pi setup](raspberry-pi/README.md)
 
 ## Table of Contents
 
