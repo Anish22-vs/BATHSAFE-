@@ -1,6 +1,6 @@
 # Raspberry Pi USB gateway
 
-Connect the Uno to an Ethernet-connected Pi by **USB data cable**. Leave the existing sensor wiring on the Uno. Run the following in a Raspberry Pi OS terminal or SSH session, with the Arduino Serial Monitor closed. Python 3 on Linux is sufficient.
+Connect the Uno to a network-connected Pi by **USB data cable**. Leave the existing sensor wiring on the Uno. Run the following in a Raspberry Pi OS terminal or SSH session, with the Arduino Serial Monitor closed. Python 3 on Linux is sufficient.
 
 ```sh
 git clone https://github.com/Anish22-vs/BATHSAFE-.git bathsafe-pi
@@ -13,12 +13,16 @@ Local preview prints the Uno output at 115200 baud without sending requests. Ope
 ## Pair a dedicated hub
 
 1. Deploy both the API and frontend from this revision to the same HTTPS origin. Use a private account. Turn off Elder Mode if needed. Open **Preferences & Emergency Setup**, choose a unique hub ID and location and press **Pair New Sensor Hub**. A unique ID prevents collisions with another device. Avoid the shared guest account.
-2. Expand **Developer Setup → USB Bridge Command** and read the new 48-character secret and device ID locally. Do not run that older command, post the key in chat or commit it. If lost, rotate the key for this hub only.
+2. Expand **Developer Setup → Pi Gateway Bridge** and read the new 48-character secret and device ID locally. Do not run that older command, post the key in chat or commit it. If lost, rotate the key for this hub only.
 3. Run `python3 bridge.py --setup`. Enter the HTTPS origin without /api, ID and secret. Settings are stored outside Git in ~/.config/bathsafe/pi.json with mode 0600. Keep the Pi clock synchronized.
-4. Run `python3 bridge.py --live`. Look for **Heartbeat OK**, then the Pi card with eight recent events. Allow 15 seconds for the first dashboard poll. Entry/exit are inferred and noise is a digital threshold. The dashboard shows the server receipt time. Commands for test, silence and reset are relayed to the Uno.
-5. Optional owner alerts: enable notifications in BathSafe on the intended device and run `python3 bridge.py --live --push`. Real entry, exit and noise events can notify subscribed devices on that account. Door/sound disarm suppresses the corresponding push. Local alarms are independent. A push count is provider acceptance, not proof of delivery.
+4. Run `python3 bridge.py --live`. Look for **Heartbeat OK**, then the Pi card with up to twelve recent events. Allow 15 seconds for the first dashboard poll. Entry/exit are inferred and noise is a digital threshold. The dashboard shows the server receipt time. Commands for test, silence and reset are relayed to the Uno.
+5. Check **Live Sensor Gateway Events** and the alert history separately. A heartbeat confirms the server acknowledged the request. The server’s push flag does not verify delivery to a phone or mailbox.
 
-This bridge does not start or close sessions, send messages to contacts or trigger emergency escalation. Start a timer manually if wanted. Simulations only appear in the dashboard feed. CO is unmeasured. Never rely on inferred occupancy or the digital microphone for life safety. Keep the prototype on a dry bench.
+## Before running live
+
+Use the local preview for bench tests. In live mode, armed entry and exit events can start or close sessions. Sound events request email for opted-in contacts. High temperature can trigger calls and email. The CO simulation can start the contact escalation workflow even if no session is active. Resetting the Arduino does not recall messages or clear an existing server alarm. Use only consenting test contacts and disable emergency fallback before testing.
+
+The Pi has no CO measurement. Treat all CO values from this setup as simulations and all sound values as threshold events. Keep the prototype on a dry bench.
 
 ## Compatibility and troubleshooting
 

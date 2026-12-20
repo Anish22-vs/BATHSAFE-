@@ -34,6 +34,14 @@ export interface NotificationService {
     ackUrl: string;
   }): Promise<void>;
   sendAllClear(user: User, contact: TrustedContact, sessionId: string, copy: AlertCopy): Promise<void>;
+  sendSoundEmailAlert(user: User, contact: TrustedContact, sessionId: string, soundLabel: string): Promise<void>;
+  sendHighTempContactAlert(opts: {
+    user: User;
+    contact: TrustedContact;
+    sessionId: string;
+    temperatureC: number;
+    ackUrl: string;
+  }): Promise<void>;
   sendFinalUnconfirmed(user: User, contact: TrustedContact, sessionId: string, copy: AlertCopy): Promise<void>;
   sendEmergencyFallbackCall(
     user: User,
@@ -803,6 +811,111 @@ export class BathSafeNotificationService implements NotificationService {
         )
       );
     }
+    await Promise.all(tasks);
+  }
+
+  async sendSoundEmailAlert(
+    user: User,
+    contact: TrustedContact,
+    sessionId: string,
+    soundLabel: string
+  ): Promise<void> {
+    if (!contact.email || !contact.email.includes('@')) return;
+    const subject = `BathSafe Sound Sensor Alert — ${user.name}`;
+    const body = [
+      `Hello ${contact.name},`,
+      `BathSafe's bathroom sound sensor detected an unusual sound event (${soundLabel}) in ${user.name}'s bathroom.`,
+      `Timer status remains unchanged. Please check your email or reach out to ${user.name} (${user.phone}) if unexpected.`,
+    ].join('\n');
+    const { channel, status } = await this.dispatchSnsOrSes(contact, subject, body);
+    await this.repo.appendAlert({
+      id: crypto.randomUUID(),
+      sessionId,
+      userId: user.id,
+      contactId: contact.id,
+      contactName: contact.name,
+      channel,
+      kind: 'overdue',
+      status,
+      language: contact.language,
+      subject,
+      messagePreview: body,
+      ackUrl: null,
+      pollyVoiceId: null,
+      createdAt: Date.now(),
+    });
+  }
+
+  async sendHighTempContactAlert(opts: {
+    user: User;
+    contact: TrustedContact;
+    sessionId: string;
+    temperatureC: number;
+    ackUrl: string;
+  }): Promise<void> {
+    const { user, contact, sessionId, temperatureC, ackUrl } = opts;
+    const subject = `[HIGH TEMP ${temperatureC.toFixed(1)}°C] BathSafe Alert — ${user.name}`;
+    const body = [
+      `URGENT — Hello ${contact.name},`,
+      `BathSafe's bathroom temperature sensor recorded high heat (${temperatureC.toFixed(1)}°C) for ${user.name} (${user.phone}).`,
+      `The active bath timer has been stopped automatically. Please check on ${user.name} immediately or confirm here: ${ackUrl}`,
+    ].join('\n');
+    const voiceScript = `Urgent BathSafe high temperature alert for ${user.name}. Bathroom temperature reached ${Math.round(temperatureC)} degrees Celsius. The bath timer has been stopped. Please check on them immediately.`;
+    const now = Date.now();
+    const tasks: Promise<void>[] = [];
+
+    if (contact.email && contact.email.includes('@')) {
+      tasks.push(
+        this.dispatchSnsOrSes(contact, subject, body).then((emailRes) =>
+          this.repo.appendAlert({
+            id: crypto.randomUUID(),
+            sessionId,
+            userId: user.id,
+            contactId: contact.id,
+            contactName: contact.name,
+            channel: emailRes.channel,
+            kind: 'overdue',
+            status: emailRes.status,
+            language: contact.language,
+            subject,
+            messagePreview: body,
+            ackUrl,
+            pollyVoiceId: null,
+            createdAt: now,
+          })
+        )
+      );
+    }
+
+    if (contact.phone && contact.phone.startsWith('+')) {
+      tasks.push(
+        this.dispatchAwsVoiceCall(contact.phone, {
+          subject,
+          body,
+          voiceScript,
+          pollyVoiceId: contact.language === 'hi' ? 'Kajal' : 'Aditi',
+          pollyLanguageCode: contact.language === 'hi' ? 'hi-IN' : 'en-IN',
+        }).then((voiceStatus) =>
+          this.repo.appendAlert({
+            id: crypto.randomUUID(),
+            sessionId,
+            userId: user.id,
+            contactId: contact.id,
+            contactName: contact.name,
+            channel: 'aws_voice',
+            kind: 'overdue',
+            status: voiceStatus,
+            language: contact.language,
+            subject: `High Temp Voice Call -> ${contact.phone}`,
+            messagePreview: voiceScript,
+            ackUrl,
+            pollyVoiceId: contact.language === 'hi' ? 'Kajal' : 'Aditi',
+            createdAt: now + 1,
+          })
+        )
+      );
+    }
+
     await Promise.all(tasks);
   }
 

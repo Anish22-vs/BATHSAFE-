@@ -191,7 +191,7 @@ node arduino/serial_bridge.mjs --simulate
 
 ```text
 bathsafe/
-├── api/                         # Vercel Serverless entry (api/index.mjs -> api/vercel-entry.ts)
+├── api/                         # Vercel Serverless entry (api/index.mjs -> backend/vercel-entry.ts)
 ├── arduino/                     # ESP32 WiFi + Arduino Uno sketches & bidirectional USB bridge
 ├── backend/
 │   ├── src/

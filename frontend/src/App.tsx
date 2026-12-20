@@ -9,6 +9,7 @@ import {
   Copy,
   HeartHandshake,
   History,
+  LogOut,
   Mail,
   Menu,
   PhoneCall,
@@ -17,7 +18,9 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Thermometer,
   Trash2,
+  UserCheck,
   Volume2,
 } from 'lucide-react';
 import { api, getStoredToken, setStoredToken } from './api';
@@ -135,7 +138,6 @@ export function App() {
   const [outbox, setOutbox] = useState<OutboxEmail[]>([]);
   const [smsOutbox, setSmsOutbox] = useState<OutboxSms[]>([]);
   const [devices, setDevices] = useState<DeviceInfo[]>([]);
-  const piConnected = devices.some(device => device.pi);
   const [telemetry, setTelemetry] = useState<{
     safetyScore: number;
     optedInContacts: number;
@@ -273,11 +275,12 @@ export function App() {
   const isActiveLiveState = Boolean(
     session && !['Closed', 'SafetyConfirmed'].includes(session.state)
   );
+  const hasPiStream = devices.some((d) => Boolean(d.pi));
 
   useEffect(() => {
     if (!user) return;
     const token = getStoredToken();
-    const pollMs = piConnected ? 3000 : isActiveLiveState ? 4000 : 15000;
+    const pollMs = isActiveLiveState ? 4000 : hasPiStream ? 3000 : 15000;
 
     const refreshLive = async () => {
       if (document.hidden) return;
@@ -324,7 +327,7 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisible);
       es?.close();
     };
-  }, [user, isActiveLiveState, piConnected]);
+  }, [user, isActiveLiveState, hasPiStream]);
 
   useEffect(() => {
     const onUp = () => setOnline(true);
@@ -1181,31 +1184,6 @@ export function App() {
         )}
         {error && <div className="banner banner-co">{error}</div>}
         {toast && <div className="banner banner-ok">{toast}</div>}
-        {devices.map(d => {
-          if (!d.pi) return null;
-          const stale = !online || !d.lastSeenAt || Date.now() - d.lastSeenAt > 15000;
-          const [latest, ...history] = d.pi.events;
-          return (
-            <section key={d.deviceId} className="card" aria-label="Raspberry Pi alerts">
-              <div className="row-between">
-                <strong>{d.label} · Raspberry Pi</strong>
-                <span className={stale ? 'badge badge-amber' : 'badge badge-green'}>
-                  {stale ? 'Check connection' : 'Online'}
-                </span>
-              </div>
-              <p role="status" aria-live="polite">
-                {latest ? <><strong>{latest.message}</strong> · {new Date(latest.at).toLocaleString()}</> : 'Awaiting first event'}
-              </p>
-              <p>{stale ? 'Last reported' : 'Inferred occupancy'} · {d.humanPresent ? 'Possibly occupied' : 'No entry recorded'}
-                {' · '}{d.pi.temperatureC ?? '—'} °C · {d.pi.humidityPct ?? '—'}% RH · {d.pi.distanceCm ?? '—'} cm</p>
-              <small>Digital sound threshold · CO simulation only · Last sync {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleTimeString() : 'pending'}</small>
-              {history.length > 0 && <details>
-                <summary>Earlier events ({history.length})</summary>
-                <ul>{history.map(item => <li key={item.id}>{new Date(item.at).toLocaleString()} · {item.message}</li>)}</ul>
-              </details>}
-            </section>
-          );
-        })}
 
         {user.elderMode ? (
           <>
@@ -1337,9 +1315,51 @@ export function App() {
                       <AlertTriangle size={17} />
                       {t.simulateCoBtn}
                     </button>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
+                      <button
+                        className="btn"
+                        style={{ minHeight: 40, fontSize: '0.84rem' }}
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            const out = await api.doorSensorEvent('entered');
+                            await loadDashboard();
+                            notifyToast(out.message);
+                          } catch (err) {
+                            setError((err as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <UserCheck size={15} />
+                        Door Entry (Start)
+                      </button>
+                      <button
+                        className="btn"
+                        style={{ minHeight: 40, fontSize: '0.84rem' }}
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            const out = await api.doorSensorEvent('exited');
+                            await loadDashboard();
+                            notifyToast(out.message);
+                          } catch (err) {
+                            setError((err as Error).message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <LogOut size={15} />
+                        Door Empty (I&apos;m Out)
+                      </button>
+                    </div>
                     <button
                       className="btn btn-full"
-                      style={{ minHeight: 42 }}
+                      style={{ minHeight: 42, marginBottom: 8 }}
                       disabled={busy}
                       onClick={async () => {
                         setBusy(true);
@@ -1355,19 +1375,44 @@ export function App() {
                       }}
                     >
                       <Volume2 size={16} />
-                      Test Sound Detector Spike (94 dB)
+                      Test Sound Detector (Email Alert Only)
+                    </button>
+                    <button
+                      className="btn btn-danger btn-full"
+                      style={{ minHeight: 42 }}
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const out = await api.simulateTemp(48, devices[0]?.deviceId);
+                          await loadDashboard();
+                          notifyToast(out.message);
+                        } catch (err) {
+                          setError((err as Error).message);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      <Thermometer size={16} />
+                      Test High Temp (48°C · Stop Timer + Call)
                     </button>
                   </div>
 
-                  {!devices[0]?.pi && <>
-                  {/* Door→Human & Sound Sensor Live Status */}
+                  {/* Door→Human, Temp, Sound & CO Live Status */}
                   <div className="card">
                     <div className="eyebrow">ROOM SENSORS</div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10 }}>
                       <div className="list-item" style={{ padding: 10, margin: 0 }}>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>DOOR → HUMAN</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>DOOR → MOTION</div>
                         <div style={{ fontSize: '0.96rem', fontWeight: 800, marginTop: 2 }}>
-                          {devices[0]?.humanPresent ? 'Occupied' : 'Clear'} ({devices[0]?.doorState ?? 'closed'})
+                          {devices[0]?.humanPresent ? 'Inside' : 'Empty'} ({devices[0]?.doorState ?? 'closed'})
+                        </div>
+                      </div>
+                      <div className="list-item" style={{ padding: 10, margin: 0 }}>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 700 }}>TEMPERATURE</div>
+                        <div style={{ fontSize: '0.96rem', fontWeight: 800, marginTop: 2 }} className="mono">
+                          {Number(devices[0]?.pi?.temperatureC ?? devices[0]?.lastTempC ?? 27.5).toFixed(1)}°C
                         </div>
                       </div>
                       <div className="list-item" style={{ padding: 10, margin: 0 }}>
@@ -1394,7 +1439,6 @@ export function App() {
                     />
                   </div>
 
-                  </>}
                   {/* Protection Pipeline */}
                   <div className="card">
                     <SafetyStatusPipeline state={session?.state ?? null} lang={lang} />

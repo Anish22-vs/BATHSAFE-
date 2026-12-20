@@ -374,7 +374,7 @@ export function AppDrawer({
         sectionKey: 'Sensors',
         sectionLabel: t.secSensors,
         title: t.remoteSensorTitle,
-        subtitle: `${d.deviceId} · ${d.pi ? 'Pi · CO unmeasured' : (d.lastPpm ?? 4) + ' ppm'}`,
+        subtitle: `${d.deviceId} · ${d.lastPpm ?? 4} ppm`,
         keywords: `device hardware sensor door co air ${d.deviceId} ${d.label}`,
         icon: <Cpu size={18} />,
         onSelect: () => {

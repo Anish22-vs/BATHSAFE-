@@ -407,29 +407,6 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     expect(hbJson.doorArmed).toBe(false);
     expect(hbJson.coThresholdPpm).toBe(95);
     expect(hbJson.command).toBe('test_siren');
-
-    const piBody = JSON.stringify({
-      deviceId: dev.deviceId, doorState: 'unknown', humanPresent: true,
-      pi: { temperatureC: 28, humidityPct: 55, event: { id: 'b'.repeat(32), kind: 'co_test' }, push: true },
-    });
-    const before = await h.service.getLiveSnapshot(userA.user.id);
-    for (let i = 0; i < 2; i++) {
-      const piRes = await fetch(`${h.baseUrl}/api/devices/heartbeat`, {
-        method: 'POST', body: piBody, headers: {
-          'Content-Type': 'application/json', 'X-Device-Id': dev.deviceId,
-          'X-Timestamp': String(nowSec),
-          'X-Signature': signDeviceRequest(dev.deviceId, nowSec, piBody, dev.secret),
-        },
-      });
-      expect(await piRes.json()).toMatchObject({ ok: true, piVersion: 1, pushSent: 0 });
-    }
-    const after = await h.service.getLiveSnapshot(userA.user.id);
-    const piDevice = after.devices.find(d => d.deviceId === dev.deviceId);
-    expect(piDevice?.pi?.events).toHaveLength(1);
-    expect(piDevice?.lastPpm).toBeNull();
-    expect(after.session?.id).toBe(before.session?.id);
-    expect(after.alerts).toHaveLength(before.alerts.length);
-
   });
 
   it('enforces DDoS rate limiting on burst floods', async () => {
@@ -674,5 +651,168 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     const phoneTest = await h.service.sendTestAlertToContact(reg.user.id, phoneContact.id);
     expect(phoneTest.emailStatus).toBe('skipped');
     expect(phoneTest.smsStatus).toBe('delivered');
+  });
+
+  it('executes per-sensor automation rules: CO 1-by-1 + stop timer, Door/Motion auto-start/exit, Sound email-only, Temp stop timer + mail & call, and Pi heartbeat', async () => {
+    const h = await createHarness();
+    cleanups.push(h.close);
+
+    const reg = await h.service.registerUser({
+      name: 'Raghav',
+      email: 'raghav@example.com',
+      phone: '+919876500001',
+      password: 'StrongPassword!99',
+      role: 'elder',
+      language: 'en',
+      elderMode: true,
+    });
+    const c1 = await h.service.addContact(reg.user.id, {
+      name: 'Primary Son',
+      email: 'son1@example.com',
+      phone: '+919876500011',
+      language: 'en',
+      notifyFirst: true,
+    });
+    const c2 = await h.service.addContact(reg.user.id, {
+      name: 'Backup Daughter',
+      email: 'daughter2@example.com',
+      phone: '+919876500022',
+      language: 'en',
+    });
+
+    const devs = await h.service.listDevices(reg.user.id);
+    const { deviceId, secret } = devs.length > 0
+      ? await h.service.rotateDeviceSecret(reg.user.id, devs[0].deviceId)
+      : await h.service.registerDevice(reg.user.id, 'pi-bath-hub-01', 'Bathroom Multi-Sensor Hub');
+
+    const signAndPost = async (path: string, bodyObj: Record<string, unknown>) => {
+      const crypto = await import('node:crypto');
+      const raw = JSON.stringify(bodyObj);
+      const ts = Math.floor(Date.now() / 1000);
+      const sig = crypto.createHmac('sha256', secret).update(`${deviceId}:${ts}:${raw}`).digest('hex');
+      return fetch(`${h.baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Id': deviceId,
+          'X-Timestamp': String(ts),
+          'X-Signature': sig,
+        },
+        body: raw,
+      });
+    };
+
+    // 1. Door/Motion inside -> auto-starts bath timer; Door/Motion empty -> auto-marks "I'm out" (Closed)
+    const enterRes = await signAndPost('/api/door-sensor/device', {
+      deviceId,
+      event: 'entered',
+      humanPresent: true,
+      autoStartDurationSec: 900,
+    });
+    expect(enterRes.status).toBe(200);
+    const enteredSession = (await h.service.getActiveOrLatestSession(reg.user.id))!;
+    expect(enteredSession.state).toBe('Active');
+    expect(enteredSession.triggerSource).toBe('door_sensor');
+
+    // 2. Sound sensor alert -> sends ONLY Email to contacts without stopping active timer
+    const alertsBeforeSound = (await h.service.listAlerts(reg.user.id)).length;
+    const soundRes = await fetch(`${h.baseUrl}/api/sound-sensor/simulate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${reg.token}`,
+      },
+      body: JSON.stringify({ soundDb: 96, deviceId }),
+    });
+    expect(soundRes.status).toBe(201);
+    const stillActiveAfterSound = (await h.service.getActiveOrLatestSession(reg.user.id))!;
+    expect(stillActiveAfterSound.state).toBe('Active');
+    const soundAlerts = (await h.service.listAlerts(reg.user.id)).slice(0, (await h.service.listAlerts(reg.user.id)).length - alertsBeforeSound);
+    expect(soundAlerts.some((a) => a.channel === 'ses_email' || a.channel === 'sns_email')).toBe(true);
+    expect(soundAlerts.some((a) => a.channel === 'sns_sms' || a.channel === 'aws_voice')).toBe(false);
+
+    // 3. Door/Motion empty -> automatically marks "I'm out" (Closed)
+    const exitRes = await signAndPost('/api/door-sensor/device', {
+      deviceId,
+      event: 'exited',
+      humanPresent: false,
+    });
+    expect(exitRes.status).toBe(200);
+    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
+
+    // 4. High Temperature alert -> stops active timer AND sends Email + Voice Call to emergency contacts
+    await h.service.startSession(reg.user.id, { durationSec: 900, isDemo: false });
+    const alertsBeforeTemp = (await h.service.listAlerts(reg.user.id)).length;
+    const tempRes = await signAndPost('/api/temp-sensor/device', {
+      deviceId,
+      temperatureC: 48.5,
+      humidityPct: 72,
+    });
+    expect(tempRes.status).toBe(200);
+    const tempJson = (await tempRes.json()) as { triggered: boolean; stoppedTimer: boolean };
+    expect(tempJson.triggered).toBe(true);
+    expect(tempJson.stoppedTimer).toBe(true);
+    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
+    const tempAlerts = (await h.service.listAlerts(reg.user.id)).slice(0, (await h.service.listAlerts(reg.user.id)).length - alertsBeforeTemp);
+    expect(tempAlerts.some((a) => a.channel === 'ses_email' || a.channel === 'sns_email')).toBe(true);
+    expect(tempAlerts.some((a) => a.channel === 'aws_voice')).toBe(true);
+
+    // 5. CO Detector -> stops active timer & notifies contacts ONE BY ONE (Priority #1 then #2 on escalation_step)
+    const sPreCo = await h.service.startSession(reg.user.id, { durationSec: 900, isDemo: false });
+    expect(sPreCo.state).toBe('Active');
+    const coRes = await signAndPost('/api/co-alarm/device', {
+      deviceId,
+      ppmReading: 195,
+      triggerSource: 'mq_sensor',
+      simulated: false,
+    });
+    expect(coRes.status).toBe(201);
+    const sCo = (await h.service.getActiveOrLatestSession(reg.user.id))!;
+    expect(sCo.state).toBe('CoAlarm');
+    expect(sCo.graceEndsAt).toBeNull();
+    expect(sCo.alertedContactIds).toEqual([c1.id]);
+    expect(sCo.nextEscalationAt).not.toBeNull();
+
+    // Advance escalation step -> now Priority #2 (c2) gets alerted
+    await h.service.handleScheduledEvent({
+      sessionId: sCo.id,
+      kind: 'escalation_step',
+      scheduleTag: sCo.scheduleTag,
+    });
+    const sCoNext = (await h.service.getActiveOrLatestSession(reg.user.id))!;
+    expect(sCoNext.alertedContactIds).toEqual([c1.id, c2.id]);
+    await h.service.completeSession(reg.user.id, sCoNext.id);
+
+    // 6. Raspberry Pi /api/devices/heartbeat -> returns piVersion: 1 & dedupes event.id
+    const evId = '0123456789abcdef0123456789abcdef';
+    const hbRes = await signAndPost('/api/devices/heartbeat', {
+      deviceId,
+      pi: {
+        temperatureC: 31.2,
+        humidityPct: 58,
+        distanceCm: 24,
+        motion: true,
+        event: { id: evId, kind: 'entered' },
+      },
+    });
+    expect(hbRes.status).toBe(200);
+    const hbJson = (await hbRes.json()) as { piVersion?: number };
+    expect(hbJson.piVersion).toBe(1);
+    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Active');
+
+    // Replay same event.id after closing -> must be deduplicated cleanly
+    await h.service.completeSession(reg.user.id, (await h.service.getActiveOrLatestSession(reg.user.id))!.id);
+    const dupRes = await signAndPost('/api/devices/heartbeat', {
+      deviceId,
+      pi: {
+        temperatureC: 31.2,
+        humidityPct: 58,
+        distanceCm: 24,
+        motion: true,
+        event: { id: evId, kind: 'entered' },
+      },
+    });
+    expect(dupRes.status).toBe(200);
+    expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
   });
 });

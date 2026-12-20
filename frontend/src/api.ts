@@ -288,9 +288,15 @@ export const api = {
     }),
 
   simulateSound: (soundDb = 94, deviceId?: string) =>
-    request<{ session: BathSession; message: string }>('/api/sound-sensor/simulate', {
+    request<{ session: BathSession | null; message: string }>('/api/sound-sensor/simulate', {
       method: 'POST',
       body: JSON.stringify({ soundDb, ...(deviceId ? { deviceId } : {}) }),
+    }),
+
+  simulateTemp: (temperatureC = 48, deviceId?: string) =>
+    request<{ session: BathSession | null; stoppedTimer: boolean; message: string }>('/api/temp-sensor/simulate', {
+      method: 'POST',
+      body: JSON.stringify({ temperatureC, ...(deviceId ? { deviceId } : {}) }),
     }),
 
   listDevices: () => request<{ devices: DeviceInfo[] }>('/api/devices'),
@@ -308,6 +314,8 @@ export const api = {
       humanSensorArmed?: boolean;
       soundArmed?: boolean;
       soundThresholdDb?: number;
+      tempArmed?: boolean;
+      tempThresholdC?: number;
       coThresholdPpm?: number;
       command?: DeviceCommand;
     }

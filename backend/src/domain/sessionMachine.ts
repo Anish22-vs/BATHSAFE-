@@ -188,7 +188,7 @@ export function transitionEscalationStep(
   becameUnconfirmed: boolean;
   triggeredEmergencyFallback: boolean;
 } {
-  if (session.state !== 'Alerting' || session.scheduleTag !== expectedScheduleTag) {
+  if ((session.state !== 'Alerting' && session.state !== 'CoAlarm') || session.scheduleTag !== expectedScheduleTag) {
     return {
       session,
       changed: false,

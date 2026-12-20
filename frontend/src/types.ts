@@ -58,9 +58,9 @@ export interface BathSession {
   version: number;
   isDemo: boolean;
   coTriggered: boolean;
-  coSource: 'none' | 'web_simulator' | 'aws_iot_core' | 'arduino_webhook';
+  coSource: 'none' | 'web_simulator' | 'aws_iot_core' | 'arduino_webhook' | 'pi_gateway';
   coPpmReading: number | null;
-  triggerSource?: 'manual' | 'door_sensor' | 'door_human_sensor' | 'sound_detector' | 'alexa' | 'smartwatch' | 'routine';
+  triggerSource?: 'manual' | 'door_sensor' | 'door_human_sensor' | 'sound_detector' | 'temp_sensor' | 'alexa' | 'smartwatch' | 'routine';
   graceReminderCount?: number;
   emergencyDialedNumber?: string | null;
   alertedContactIds: string[];
@@ -98,6 +98,16 @@ export interface DeviceInfo {
   soundArmed?: boolean;
   soundThresholdDb?: number;
   lastSoundDb?: number | null;
+  tempArmed?: boolean;
+  tempThresholdC?: number;
+  lastTempC?: number | null;
+  lastHumidityPct?: number | null;
+  lastTempAlertAt?: number | null;
+  coThresholdPpm?: number;
+  pendingCommand?: DeviceCommand;
+  pendingCommandAt?: number | null;
+  lastSeenAt: number | null;
+  lastPpm: number | null;
   pi?: {
     temperatureC?: number | null;
     humidityPct?: number | null;
@@ -105,11 +115,6 @@ export interface DeviceInfo {
     motion?: boolean;
     events: Array<{ id: string; message: string; at: number; kind: string }>;
   };
-  coThresholdPpm?: number;
-  pendingCommand?: DeviceCommand;
-  pendingCommandAt?: number | null;
-  lastSeenAt: number | null;
-  lastPpm: number | null;
 }
 
 export interface OutboxEmail {

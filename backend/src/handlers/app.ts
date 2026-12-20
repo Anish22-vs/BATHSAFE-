@@ -12,6 +12,7 @@ import {
   deviceDoorWebhookSchema,
   deviceHeartbeatSchema,
   deviceSoundWebhookSchema,
+  deviceTempWebhookSchema,
   doorSensorSchema,
   extendSessionSchema,
   forgotPasswordSchema,
@@ -22,6 +23,7 @@ import {
   resetPasswordSchema,
   simulateCoSchema,
   simulateSoundSchema,
+  simulateTempSchema,
   startSessionSchema,
   updateSettingsSchema,
   watchActionSchema,
@@ -556,6 +558,35 @@ export function createApp(service: BathSafeService, opts: CreateAppOptions): exp
     }
   });
 
+  app.post('/api/temp-sensor/simulate', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const body = validate(simulateTempSchema, req.body ?? {});
+      const out = await service.triggerHighTempAlert(
+        req.authUserId!,
+        body.temperatureC ?? 48,
+        body.deviceId
+      );
+      res.status(201).json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/temp-sensor/device', async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const body = validate(deviceTempWebhookSchema, req.body);
+      const signed = parseSignedDevice(req, body.deviceId);
+      const out = await service.handleDeviceTempWebhook({
+        ...signed,
+        temperatureC: body.temperatureC,
+        humidityPct: body.humidityPct,
+      });
+      res.json(out);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/door-sensor/device', async (req: AuthenticatedRequest, res, next) => {
     try {
       const body = validate(deviceDoorWebhookSchema, req.body);
@@ -580,11 +611,13 @@ export function createApp(service: BathSafeService, opts: CreateAppOptions): exp
       const signed = parseSignedDevice(req, body.deviceId);
       const out = await service.handleDeviceHeartbeat({
         ...signed,
+        pi: body.pi,
         ppmReading: body.ppmReading,
         soundDb: body.soundDb,
+        temperatureC: body.temperatureC,
+        humidityPct: body.humidityPct,
         humanPresent: body.humanPresent,
         doorState: body.doorState,
-        pi: body.pi,
       });
       res.json(out);
     } catch (err) {

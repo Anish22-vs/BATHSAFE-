@@ -209,17 +209,38 @@ export const simulateSoundSchema = z
   })
   .strict();
 
-export const piReadingSchema = z.object({
-  temperatureC: z.number().min(-40).max(85).nullable().optional(),
-  humidityPct: z.number().min(0).max(100).nullable().optional(),
-  distanceCm: z.number().min(2).max(400).nullable().optional(),
-  motion: z.boolean().optional(),
-  push: z.boolean().optional(),
-  event: z.object({
-    id: z.string().regex(/^[a-f0-9]{32}$/),
-    kind: z.enum(['entered', 'exited', 'noise', 'noise_test', 'co_test', 'co_reset']),
-  }).strict().optional(),
-}).strict();
+export const deviceTempWebhookSchema = z
+  .object({
+    deviceId: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_-]+$/),
+    temperatureC: z.number().min(-40).max(100),
+    humidityPct: z.number().min(0).max(100).optional(),
+    simulated: z.boolean().default(true),
+  })
+  .strict();
+
+export const simulateTempSchema = z
+  .object({
+    temperatureC: z.number().min(20).max(90).optional(),
+    deviceId: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_-]+$/).optional(),
+  })
+  .strict();
+
+export const piReadingSchema = z
+  .object({
+    temperatureC: z.number().min(-40).max(85).nullable().optional(),
+    humidityPct: z.number().min(0).max(100).nullable().optional(),
+    distanceCm: z.number().min(2).max(400).nullable().optional(),
+    motion: z.boolean().optional(),
+    push: z.boolean().optional(),
+    event: z
+      .object({
+        id: z.string().regex(/^[a-f0-9]{32}$/),
+        kind: z.enum(['entered', 'exited', 'noise', 'noise_test', 'co_test', 'co_reset']),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 export type PiReading = z.infer<typeof piReadingSchema>;
 
 export const deviceHeartbeatSchema = z
@@ -228,6 +249,8 @@ export const deviceHeartbeatSchema = z
     deviceId: z.string().trim().min(3).max(64).regex(/^[a-zA-Z0-9_-]+$/),
     ppmReading: z.number().min(0).max(5000).optional(),
     soundDb: z.number().min(0).max(140).optional(),
+    temperatureC: z.number().min(-40).max(100).optional(),
+    humidityPct: z.number().min(0).max(100).optional(),
     humanPresent: z.boolean().optional(),
     doorState: z.enum(['open', 'closed', 'unknown']).optional(),
   })
@@ -239,6 +262,8 @@ export const deviceControlSchema = z
     humanSensorArmed: z.boolean().optional(),
     soundArmed: z.boolean().optional(),
     soundThresholdDb: z.number().int().min(55).max(120).optional(),
+    tempArmed: z.boolean().optional(),
+    tempThresholdC: z.number().int().min(35).max(70).optional(),
     coThresholdPpm: z.number().int().min(25).max(1000).optional(),
     command: z.enum(['none', 'test_siren', 'silence_siren', 'reset_alarm']).optional(),
   })

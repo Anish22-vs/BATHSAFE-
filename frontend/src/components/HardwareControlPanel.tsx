@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Activity, Bell, Check, Copy, Cpu, DoorOpen, KeyRound, Mic, Plus, ShieldCheck, UserCheck, Volume2, VolumeX } from 'lucide-react';
+import { Activity, AlertTriangle, Bell, Check, Copy, Cpu, DoorOpen, KeyRound, LogOut, Mic, Plus, ShieldCheck, Thermometer, UserCheck, Volume2, VolumeX } from 'lucide-react';
 import { api } from '../api';
 import { getCopy } from '../i18n';
 import type { DeviceInfo, Language } from '../types';
@@ -13,7 +13,7 @@ interface HardwareControlPanelProps {
   lang?: Language;
 }
 
-type CodeTarget = 'wifi' | 'usb' | 'bridge';
+type CodeTarget = 'wifi' | 'uno_proto' | 'pi_bridge' | 'tests' | 'usb' | 'bridge';
 
 function sanitizeDeviceLabel(raw: string): string {
   return raw
@@ -28,9 +28,10 @@ function sanitizeDeviceLabel(raw: string): string {
 
 function buildWifiHubSketch(baseUrl: string, deviceId: string, secret: string): string {
   return `/*
- * BathSafe Smart Door-to-Human, Sound Detector & CO Safety Hub (WiFi Firmware)
- * Wiring: Door Reed -> GPIO 5 | Human PIR/mmWave -> GPIO 18 | Sound Mic -> GPIO 35 | CO -> GPIO 34
- *         Test Button -> GPIO 4 | Buzzer -> GPIO 25 | Red LED -> GPIO 26 | Green LED -> GPIO 27
+ * BathSafe Smart Safety Hub (WiFi Multi-Sensor Firmware)
+ * Sensors: Door Reed -> GPIO 5 | Human PIR/mmWave -> GPIO 18 | Sound Mic -> GPIO 35
+ *          Temp Sensor -> GPIO 32 | CO Sensor -> GPIO 34 | Test Button -> GPIO 4
+ * Outputs: Buzzer -> GPIO 25 | Red LED -> GPIO 26 | Green LED -> GPIO 27
  */
 #include <WiFi.h>
 #include <HTTPClient.h>
@@ -43,12 +44,13 @@ const char* BASE_URL      = "${baseUrl}";
 const char* DEVICE_ID     = "${deviceId}";
 const char* DEVICE_SECRET = "${secret}";
 
-constexpr int PIN_BUTTON = 4, PIN_DOOR_REED = 5, PIN_HUMAN_PIR = 18, PIN_CO_ANALOG = 34, PIN_SOUND_ANALOG = 35;
+constexpr int PIN_BUTTON = 4, PIN_DOOR_REED = 5, PIN_HUMAN_PIR = 18;
+constexpr int PIN_TEMP_ANALOG = 32, PIN_CO_ANALOG = 34, PIN_SOUND_ANALOG = 35;
 constexpr int PIN_BUZZER = 25, PIN_LED_RED = 26, PIN_LED_GREEN = 27;
 
-bool doorArmed = true, humanSensorArmed = true, soundArmed = true, sirenSilenced = false, lastDoorOpen = false;
-int coThresholdPpm = 70, soundThresholdDb = 82;
-unsigned long lastCoMs = 0, lastSoundMs = 0, lastDoorMs = 0, lastHbMs = 0;
+bool doorArmed = true, humanSensorArmed = true, soundArmed = true, tempArmed = true, sirenSilenced = false, lastDoorOpen = false;
+int coThresholdPpm = 70, soundThresholdDb = 82, tempThresholdC = 42;
+unsigned long lastCoMs = 0, lastSoundMs = 0, lastTempMs = 0, lastDoorMs = 0, lastHbMs = 0;
 
 String hmacHex(const String& msg) {
   byte out[32];
@@ -115,6 +117,7 @@ void loop() {
   unsigned long now = millis();
   int ppm = map(analogRead(PIN_CO_ANALOG), 0, 4095, 0, 500);
   int soundDb = map(analogRead(PIN_SOUND_ANALOG), 0, 4095, 32, 115);
+  float tempC = map(analogRead(PIN_TEMP_ANALOG), 0, 4095, 180, 650) / 10.0;
   bool humanPresent = (digitalRead(PIN_HUMAN_PIR) == HIGH);
   bool btn = (digitalRead(PIN_BUTTON) == LOW), doorOpen = (digitalRead(PIN_DOOR_REED) == LOW);
 
@@ -123,6 +126,11 @@ void loop() {
     int p = btn ? max(210, coThresholdPpm + 50) : ppm;
     buzz(6, 2500);
     postSigned("/api/co-alarm/device", String("{\\"deviceId\\":\\"") + DEVICE_ID + "\\",\\"ppmReading\\":" + p + ",\\"triggerSource\\":\\"" + (btn ? "test_button" : "mq_sensor") + "\\",\\"simulated\\":true}");
+  }
+  if (tempArmed && tempC >= tempThresholdC && now - lastTempMs > 30000) {
+    lastTempMs = now;
+    buzz(5, 2300);
+    postSigned("/api/temp-sensor/device", String("{\\"deviceId\\":\\"") + DEVICE_ID + "\\",\\"temperatureC\\":" + String(tempC, 1) + ",\\"simulated\\":false}");
   }
   if (soundArmed && soundDb >= soundThresholdDb && now - lastSoundMs > 15000) {
     lastSoundMs = now;
@@ -138,7 +146,7 @@ void loop() {
   }
   if (now - lastHbMs > 3000) {
     lastHbMs = now;
-    postSigned("/api/devices/heartbeat", String("{\\"deviceId\\":\\"") + DEVICE_ID + "\\",\\"ppmReading\\":" + ppm + ",\\"soundDb\\":" + soundDb + ",\\"humanPresent\\":" + (humanPresent ? "true" : "false") + ",\\"doorState\\":\\"" + (doorOpen ? "open" : "closed") + "\\"}");
+    postSigned("/api/devices/heartbeat", String("{\\"deviceId\\":\\"") + DEVICE_ID + "\\",\\"ppmReading\\":" + ppm + ",\\"soundDb\\":" + soundDb + ",\\"temperatureC\\":" + String(tempC, 1) + ",\\"humanPresent\\":" + (humanPresent ? "true" : "false") + ",\\"doorState\\":\\"" + (doorOpen ? "open" : "closed") + "\\"}");
   }
   delay(40);
 }`;
@@ -166,7 +174,7 @@ void buzz(int n, int hz) {
 
 void setup() {
   Serial.begin(115200);
-  pinMode(PIN_BUTTON, INPUT_PULLUP); pinMode(PIN_DOOR_REED, INPUT_PULLUP); pinMode(PIN_HUMAN_PIR, INPUT);
+  pinMode(PIN_BUTTON, INPUT_PULLUP); pinMode(PIN_DOOR_REED, INPUT_PULLUP);
   pinMode(PIN_RED, OUTPUT); pinMode(PIN_GREEN, OUTPUT); pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_GREEN, HIGH);
   lastDoorOpen = (digitalRead(PIN_DOOR_REED) == LOW);
@@ -206,6 +214,97 @@ void loop() {
 }`;
 }
 
+function buildUnoPrototypeCode(): string {
+  return `// BathSafe Multi-Sensor Bench Prototype (arduino/bathsafe_prototype/bathsafe_prototype.ino)
+// Wiring: PIR Motion -> D2 | Ultrasonic TRIG/ECHO -> D6/D7 | Sound DO -> D5 | DHT11 -> D9 | Buzzer -> D8 | LED -> D13
+// Required sibling headers in arduino/bathsafe_prototype/: Motion.h, Distance.h, Climate.h, Sound.h, CoDemo.h, Indicators.h
+#include <Arduino.h>
+#include "Motion.h"
+#include "Distance.h"
+#include "Climate.h"
+#include "Sound.h"
+#include "CoDemo.h"
+#include "Indicators.h"
+
+bool occupied = false;
+unsigned long entries = 0, exits = 0, lastStatus = 0;
+
+void handleCommand(const char *cmd, unsigned long now) {
+  if (!strcmp(cmd, "CO_TEST")) { setCoDemo(true); muted = false; }
+  else if (!strcmp(cmd, "CO_RESET")) { setCoDemo(false); }
+  else if (!strcmp(cmd, "RESET_ALARM")) { setCoDemo(false); soundAlarm = false; beeps = 0; muted = false; }
+  else if (!strcmp(cmd, "SILENCE_SIREN")) { muted = true; }
+  else if (!strcmp(cmd, "EMPTY")) { occupied = false; resetPassage(); }
+  else if (!strcmp(cmd, "BUZZER_TEST")) { muted = false; chirp(2, now); }
+}
+
+void setup() {
+  Serial.begin(115200);
+  beginIndicators();
+  pinMode(PIR_PIN, INPUT);
+  beginDistance();
+  dht.begin();
+  beginSound();
+  Serial.println(F("BathSafe bench prototype | CO simulated only"));
+}
+
+void loop() {
+  unsigned long now = millis();
+  checkSerial(now);
+  updateMotion(now);
+  if (passageCompleted(now, pirReady) && recentMotion) {
+    occupied = !occupied;
+    if (occupied) { ++entries; Serial.println(F("[ENTRY] Inferred entry")); chirp(1, now); }
+    else          { ++exits;   Serial.println(F("[EXIT] Inferred exit"));   chirp(2, now); }
+  }
+  if (beeps && now - beepStart >= 300UL * beeps) beeps = 0;
+  if (updateSound(now, buzzing || coDemo || beeps || now - offAt < 300)) {
+    muted = false;
+    Serial.println(F("[ALERT] Loud sound - possible distress"));
+  }
+  updateIndicators(now, coDemo || soundAlarm, motion);
+  updateClimate(now);
+  if (now - lastStatus >= 3000) { lastStatus = now; reportStatus(); }
+}`;
+}
+
+function buildPiBridgeSetup(baseUrl: string, deviceId: string, secret: string): string {
+  return `# Raspberry Pi Gateway Setup (raspberry-pi/bridge.py)
+# Streams Uno R3 USB serial telemetry (PIR, HC-SR04, Sound DO, DHT11 Temp/Humidity, CO Demo) to BathSafe:
+#   - [CO DEMO]          -> Stops timer + alerts contacts 1-by-1
+#   - [ENTRY] / [EXIT]   -> Auto-starts bath timer / Auto-marks "I'm out"
+#   - [ALERT] Loud sound -> Sends Email alert to contacts
+#   - Temp >= Limit (42C)-> Stops timer + sends Email & Voice Call
+
+cd raspberry-pi
+python3 bridge.py --setup
+# Enter origin: ${baseUrl}
+# Enter hub ID: ${deviceId}
+# Enter secret: ${secret}
+
+# Live events can notify contacts. For local tests omit --live.
+python3 bridge.py --live`;
+}
+
+function buildSensorTestsGuide(): string {
+  return `# Standalone Sensor Verification Sketches (arduino/tests/)
+# Flash each standalone test sketch via Arduino IDE (115200 baud) to verify wiring:
+
+1. PIR Motion (D2)       -> arduino/tests/PIR_Motion/PIR_Motion.ino
+2. Ultrasonic (D6 / D7)  -> arduino/tests/Ultrasonic/Ultrasonic.ino
+3. Sound Threshold (D5)  -> arduino/tests/Sound_DO/Sound_DO.ino
+4. DHT11 Climate (D9)    -> arduino/tests/DHT11_Climate/DHT11_Climate.ino
+5. Buzzer & LED (D8/D13) -> arduino/tests/Indicators/Indicators.ino
+6. CO Simulation Control -> arduino/tests/CO_Demo/CO_Demo.ino
+
+# Serial Commands for Bench & Pi Testing (115200 baud):
+#   CO_TEST        -> Triggers simulated CO emergency
+#   CO_RESET       -> Clears simulated CO emergency
+#   BUZZER_TEST    -> Chirps local buzzer
+#   SILENCE_SIREN  -> Mutes active buzzer
+#   RESET_ALARM    -> Clears local alarm flags`;
+}
+
 function buildBridgeCmd(baseUrl: string, deviceId: string, secret: string): string {
   return `BATHSAFE_API_URL="${baseUrl}" \\
 BATHSAFE_DEVICE_ID="${deviceId}" \\
@@ -227,6 +326,7 @@ export function HardwareControlPanel({
   const [newDevLabel, setNewDevLabel] = useState('Bathroom Door & CO Sensor Hub');
   const [thresholdDrafts, setThresholdDrafts] = useState<Record<string, number>>({});
   const [soundDrafts, setSoundDrafts] = useState<Record<string, number>>({});
+  const [tempDrafts, setTempDrafts] = useState<Record<string, number>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -236,6 +336,9 @@ export function HardwareControlPanel({
 
   const codeSnippet = useMemo(() => {
     if (selectedTarget === 'wifi') return buildWifiHubSketch(baseUrl, activeDeviceId, activeSecret);
+    if (selectedTarget === 'uno_proto') return buildUnoPrototypeCode();
+    if (selectedTarget === 'pi_bridge') return buildPiBridgeSetup(baseUrl, activeDeviceId, activeSecret);
+    if (selectedTarget === 'tests') return buildSensorTestsGuide();
     if (selectedTarget === 'usb') return buildUsbHubSketch();
     return buildBridgeCmd(baseUrl, activeDeviceId, activeSecret);
   }, [activeDeviceId, activeSecret, baseUrl, selectedTarget]);
@@ -272,21 +375,28 @@ export function HardwareControlPanel({
         {devices.map((d) => {
           const thresholdVal = thresholdDrafts[d.deviceId] ?? d.coThresholdPpm ?? 70;
           const soundThresholdVal = soundDrafts[d.deviceId] ?? d.soundThresholdDb ?? 82;
+          const tempThresholdVal = tempDrafts[d.deviceId] ?? d.tempThresholdC ?? 42;
           const armed = d.doorArmed ?? true;
           const humanArmed = d.humanSensorArmed ?? true;
           const soundArmed = d.soundArmed ?? true;
+          const tempArmed = d.tempArmed ?? true;
           const humanPresent = d.humanPresent ?? false;
           const soundDb = d.lastSoundDb ?? 38;
+          const liveTemp = d.pi?.temperatureC ?? d.lastTempC ?? 27.5;
+          const liveHumidity = d.pi?.humidityPct ?? d.lastHumidityPct ?? null;
           return (
             <div key={d.deviceId} className="list-item" style={{ display: 'grid', gap: 12 }}>
               <div className="row-between">
                 <div>
                   <strong>{sanitizeDeviceLabel(d.label)}</strong> (<code className="mono">{d.deviceId}</code>)
                   <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: 4 }}>
-                    Door: <strong>{d.doorState ?? 'closed'}</strong> · Human Occupancy:{' '}
-                    <strong>{humanPresent ? 'Human Inside' : 'Clear'}</strong> · Sound Level:{' '}
-                    <strong className="mono">{d.pi ? 'Digital threshold' : soundDb + ' dB'}</strong> · Live CO:{' '}
-                    <strong className="mono">{d.pi ? 'Unmeasured' : (d.lastPpm ?? 4) + ' ppm'}</strong> · Sync:{' '}
+                    Door: <strong>{d.doorState ?? 'closed'}</strong> · Motion/Human:{' '}
+                    <strong>{humanPresent ? 'Inside' : 'Empty'}</strong> · Temp:{' '}
+                    <strong className="mono">{Number(liveTemp).toFixed(1)}°C</strong>
+                    {liveHumidity !== null ? ` (${Math.round(liveHumidity)}% RH)` : ''} · Sound:{' '}
+                    <strong className="mono">{soundDb} dB</strong> · CO:{' '}
+                    <strong className="mono">{d.lastPpm ?? 4} ppm</strong>
+                    {d.pi?.distanceCm !== undefined && d.pi?.distanceCm !== null ? ` · Dist: ${Math.round(d.pi.distanceCm)} cm` : ''} · Sync:{' '}
                     {d.lastSeenAt ? new Date(d.lastSeenAt).toLocaleTimeString() : 'Awaiting ping'}
                   </div>
                 </div>
@@ -295,10 +405,13 @@ export function HardwareControlPanel({
                     {armed ? 'Door Auto-Start ARMED' : 'Door DISARMED'}
                   </span>
                   <span className={`badge ${humanArmed ? (humanPresent ? 'badge-blue' : 'badge-green') : 'badge-amber'}`}>
-                    {humanArmed ? (humanPresent ? 'Door→Human: Occupied' : 'Door→Human ARMED') : 'Door→Human OFF'}
+                    {humanArmed ? (humanPresent ? 'Occupancy: Inside' : 'Motion ARMED') : 'Motion OFF'}
                   </span>
                   <span className={`badge ${soundArmed ? 'badge-green' : 'badge-amber'}`}>
                     {soundArmed ? `Sound ARMED (${soundThresholdVal} dB)` : 'Sound OFF'}
+                  </span>
+                  <span className={`badge ${tempArmed ? (Number(liveTemp) >= tempThresholdVal ? 'badge-amber' : 'badge-green') : 'badge-amber'}`}>
+                    {tempArmed ? `Temp ARMED (${tempThresholdVal}°C)` : 'Temp OFF'}
                   </span>
                   {d.pendingCommand && d.pendingCommand !== 'none' && (
                     <span className="badge badge-blue mono">Queued: {d.pendingCommand}</span>
@@ -357,21 +470,18 @@ export function HardwareControlPanel({
 
                 <button
                   type="button"
-                  className="btn"
+                  className={tempArmed ? 'btn btn-primary' : 'btn'}
                   disabled={busyId === d.deviceId}
-                  onClick={async () => {
-                    setBusyId(d.deviceId);
-                    try {
-                      const out = await api.simulateSound(Math.max(94, soundThresholdVal + 8), d.deviceId);
-                      await onRefresh();
-                      onToast(out.message);
-                    } finally {
-                      setBusyId(null);
-                    }
-                  }}
+                  onClick={() =>
+                    sendControl(
+                      d.deviceId,
+                      { tempArmed: !tempArmed },
+                      `Temperature Sensor ${!tempArmed ? 'ARMED' : 'DISARMED'}.`
+                    )
+                  }
                 >
-                  <Activity size={15} />
-                  Test Sound Spike ({Math.max(94, soundThresholdVal + 8)} dB)
+                  <Thermometer size={15} />
+                  {tempArmed ? 'Disarm Temp Alert' : 'Arm Temp Alert'}
                 </button>
 
                 <button
@@ -390,7 +500,84 @@ export function HardwareControlPanel({
                   }}
                 >
                   <UserCheck size={15} />
-                  Test Door→Human Entry
+                  Entry → Start Timer
+                </button>
+
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyId === d.deviceId}
+                  onClick={async () => {
+                    setBusyId(d.deviceId);
+                    try {
+                      const out = await api.doorSensorEvent('exited');
+                      await onRefresh();
+                      onToast(out.message);
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                >
+                  <LogOut size={15} />
+                  Empty → Auto I&apos;m Out
+                </button>
+
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busyId === d.deviceId}
+                  onClick={async () => {
+                    setBusyId(d.deviceId);
+                    try {
+                      const out = await api.simulateSound(Math.max(94, soundThresholdVal + 8), d.deviceId);
+                      await onRefresh();
+                      onToast(out.message);
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                >
+                  <Activity size={15} />
+                  Test Sound Email ({Math.max(94, soundThresholdVal + 8)} dB)
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={busyId === d.deviceId}
+                  onClick={async () => {
+                    setBusyId(d.deviceId);
+                    try {
+                      const testTemp = Math.max(48, tempThresholdVal + 4);
+                      const out = await api.simulateTemp(testTemp, d.deviceId);
+                      await onRefresh();
+                      onToast(out.message);
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                >
+                  <Thermometer size={15} />
+                  Test High Temp ({Math.max(48, tempThresholdVal + 4)}°C → Stop + Call)
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={busyId === d.deviceId}
+                  onClick={async () => {
+                    setBusyId(d.deviceId);
+                    try {
+                      await api.simulateCo(215);
+                      await onRefresh();
+                      onToast('CO alarm triggered: bath timer stopped, alerting contacts one by one.');
+                    } finally {
+                      setBusyId(null);
+                    }
+                  }}
+                >
+                  <AlertTriangle size={15} />
+                  Test CO Alarm (1-by-1)
                 </button>
 
                 <button
@@ -547,6 +734,70 @@ export function HardwareControlPanel({
                   Apply Sound Limit
                 </button>
               </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 10,
+                  background: 'var(--bg)',
+                  padding: '10px 12px',
+                  borderRadius: 12,
+                }}
+              >
+                <span style={{ fontSize: '0.84rem', fontWeight: 700 }}>
+                  High Temperature Alert Limit: <code className="mono">{tempThresholdVal}°C</code>
+                </span>
+                <input
+                  type="range"
+                  min={35}
+                  max={70}
+                  step={1}
+                  value={tempThresholdVal}
+                  onChange={(e) =>
+                    setTempDrafts((prev) => ({
+                      ...prev,
+                      [d.deviceId]: Number(e.target.value),
+                    }))
+                  }
+                  style={{ flex: 1, minWidth: 160, accentColor: 'var(--forest)' }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '7px 12px', fontSize: '0.82rem' }}
+                  disabled={busyId === d.deviceId}
+                  onClick={() =>
+                    sendControl(
+                      d.deviceId,
+                      { tempThresholdC: tempThresholdVal },
+                      `Updated High Temperature threshold to ${tempThresholdVal}°C.`
+                    )
+                  }
+                >
+                  <Thermometer size={14} />
+                  Apply Temp Limit
+                </button>
+              </div>
+
+              {d.pi && d.pi.events.length > 0 && (
+                <div style={{ background: 'var(--bg)', padding: '10px 12px', borderRadius: 12 }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: 6 }}>
+                    LIVE SENSOR GATEWAY EVENTS
+                  </div>
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    {d.pi.events.slice(0, 4).map((ev) => (
+                      <div key={ev.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem' }}>
+                        <span>{ev.message}</span>
+                        <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                          {new Date(ev.at).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
@@ -598,7 +849,10 @@ export function HardwareControlPanel({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               {(
                 [
-                  ['wifi', 'WiFi Smart Hub Code'],
+                  ['wifi', 'WiFi Multi-Sensor Code'],
+                  ['uno_proto', 'Bench Prototype Sketch'],
+                  ['pi_bridge', 'Pi Gateway Bridge'],
+                  ['tests', '6 Sensor Tests'],
                   ['usb', 'USB Serial Hub Code'],
                   ['bridge', 'USB Bridge Command'],
                 ] as const

@@ -200,7 +200,7 @@ def monitor(fd, args, config):
         if state.events:
             kind = state.events.popleft()[1]["kind"]
             print(kind, "local only" if args.legacy else "dashboard acknowledged",
-                  "push endpoints:", result.get("pushSent", 0), flush=True)
+                  "server push flag:", result.get("pushSent", 0), flush=True)
         else:
             print("Heartbeat OK", flush=True)
         cmd = COMMANDS.get(result.get("command"))

@@ -1,16 +1,16 @@
-import { KmsEnvelopeCipher } from '../backend/src/domain/crypto.js';
-import { DynamoRepository } from '../backend/src/repositories/DynamoRepository.js';
-import { createApp } from '../backend/src/handlers/app.js';
-import { BathSafeService } from '../backend/src/services/BathSafeService.js';
-import { CognitoAuthService, type AuthService } from '../backend/src/services/CognitoAuthService.js';
-import { BathSafeNotificationService } from '../backend/src/services/NotificationService.js';
-import { EventBridgeSchedulerService, type ScheduledEventKind, type ScheduledPayload, type SchedulerService } from '../backend/src/services/SchedulerService.js';
-import { createWebPushSender } from '../backend/src/services/WebPushHelper.js';
+import { KmsEnvelopeCipher } from './src/domain/crypto.js';
+import { DynamoRepository } from './src/repositories/DynamoRepository.js';
+import { createApp } from './src/handlers/app.js';
+import { BathSafeService } from './src/services/BathSafeService.js';
+import { CognitoAuthService, type AuthService } from './src/services/CognitoAuthService.js';
+import { BathSafeNotificationService } from './src/services/NotificationService.js';
+import { EventBridgeSchedulerService, type ScheduledEventKind, type ScheduledPayload, type SchedulerService } from './src/services/SchedulerService.js';
+import { createWebPushSender } from './src/services/WebPushHelper.js';
 import {
   PersistentKmsEnvelopeCipher,
   PersistentLocalAuthService,
   PersistentLocalRepository,
-} from '../backend/tests/helpers/FilePersistentStore.js';
+} from './tests/helpers/FilePersistentStore.js';
 
 class VercelInProcessScheduler implements SchedulerService {
   private timers = new Map<string, { handle: NodeJS.Timeout; scheduleTag: string }>();

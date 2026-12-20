@@ -21,7 +21,7 @@ run(npmBin, ['--prefix', 'frontend', 'ci', '--include=dev']);
 run(npmBin, ['--prefix', 'frontend', 'run', 'build']);
 run(npmBin, ['--prefix', 'backend', 'ci', '--include=dev']);
 run(esbuildBin, [
-  'api/vercel-entry.ts',
+  'backend/vercel-entry.ts',
   '--bundle',
   '--minify',
   '--keep-names',

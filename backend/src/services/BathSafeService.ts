@@ -37,8 +37,7 @@ import type { AuthService } from './CognitoAuthService.js';
 import { awsEfficiency, type AwsEfficiencySnapshot } from './AwsEfficiencyTracker.js';
 import type { NotificationService } from './NotificationService.js';
 import type { ScheduledPayload, SchedulerService } from './SchedulerService.js';
-import type { PiReading } from '../domain/schemas.js';
-import { createWebPushSender, generateVapidKeys } from './WebPushHelper.js';
+import { generateVapidKeys } from './WebPushHelper.js';
 import type webpushType from 'web-push';
 
 export class AppError extends Error {
@@ -566,13 +565,16 @@ export class BathSafeService {
         throw err;
       }
       if (res.contactToAlert) {
-        const ackUrl = await this.issueAckUrl(res.session, res.contactToAlert, 'overdue_ack');
-        const copy = buildOverdueMessage(user.name, res.contactToAlert.language, ackUrl);
+        const isCoAlarm = res.session.state === 'CoAlarm';
+        const ackUrl = await this.issueAckUrl(res.session, res.contactToAlert, isCoAlarm ? 'co_ack' : 'overdue_ack');
+        const copy = isCoAlarm
+          ? buildCoContactMessage(user.name, res.contactToAlert.language, ackUrl)
+          : buildOverdueMessage(user.name, res.contactToAlert.language, ackUrl);
         await this.notifier.sendContactAlert({
           user,
           contact: res.contactToAlert,
           sessionId: res.session.id,
-          kind: 'overdue',
+          kind: isCoAlarm ? 'co_alarm' : 'overdue',
           copy,
           ackUrl,
         });
@@ -616,13 +618,16 @@ export class BathSafeService {
         throw err;
       }
       if (res.contactToAlert) {
-        const ackUrl = await this.issueAckUrl(res.session, res.contactToAlert, 'overdue_ack');
-        const copy = buildOverdueMessage(user.name, res.contactToAlert.language, ackUrl);
+        const isCoAlarm = res.session.state === 'CoAlarm';
+        const ackUrl = await this.issueAckUrl(res.session, res.contactToAlert, isCoAlarm ? 'co_ack' : 'overdue_ack');
+        const copy = isCoAlarm
+          ? buildCoContactMessage(user.name, res.contactToAlert.language, ackUrl)
+          : buildOverdueMessage(user.name, res.contactToAlert.language, ackUrl);
         await this.notifier.sendContactAlert({
           user,
           contact: res.contactToAlert,
           sessionId: res.session.id,
-          kind: 'overdue',
+          kind: isCoAlarm ? 'co_alarm' : 'overdue',
           copy,
           ackUrl,
         });
@@ -744,17 +749,21 @@ export class BathSafeService {
     if (!user) throw new AppError(404, 'User not found');
 
     const now = Date.now();
-    const contacts = (await this.repo.listContacts(userId)).filter((c) => c.optedIn);
+    const contacts = (await this.repo.listContacts(userId))
+      .filter((c) => c.optedIn)
+      .sort((a, b) => a.priority - b.priority);
     let session = await this.repo.getActiveOrLatestSession(userId);
 
-    const contactStates: Record<string, 'Sent'> = {};
-    const alertedIds: string[] = [];
-    for (const c of contacts) {
-      contactStates[c.id] = 'Sent';
-      alertedIds.push(c.id);
-    }
+    const existingAlerted = session ? session.alertedContactIds : [];
+    const firstContact = contacts.find((c) => !existingAlerted.includes(c.id)) ?? contacts[0] ?? null;
+    const hasMoreContacts = firstContact ? contacts.some((c) => c.id !== firstContact.id && !existingAlerted.includes(c.id)) : false;
+    const intervalSec = Math.max(user.escalationIntervalSec || 180, 15);
+    const nextEscAt = hasMoreContacts ? now + intervalSec * 1000 : null;
+    const firstContactIdx = firstContact ? Math.max(0, contacts.findIndex((c) => c.id === firstContact.id)) : 0;
 
     if (!session || session.state === 'Closed' || session.state === 'SafetyConfirmed') {
+      const nextVersion = 1;
+      const tag = `co-alarm-${nextVersion}-${now}`;
       session = {
         id: crypto.randomUUID(),
         userId: user.id,
@@ -762,38 +771,47 @@ export class BathSafeService {
         state: 'CoAlarm',
         durationSec: 0,
         graceDurationSec: 0,
-        escalationIntervalSec: 0,
+        escalationIntervalSec: intervalSec,
         startedAt: now,
         expiresAt: now,
         graceEndsAt: null,
-        nextEscalationAt: null,
+        nextEscalationAt: nextEscAt,
         closedAt: null,
-        currentContactIndex: 0,
-        version: 1,
-        isDemo: true,
+        currentContactIndex: firstContactIdx,
+        version: nextVersion,
+        isDemo: false,
         coTriggered: true,
         coSource: source,
         coPpmReading: ppmReading,
-        alertedContactIds: alertedIds,
-        contactStates,
+        alertedContactIds: firstContact ? [firstContact.id] : [],
+        contactStates: firstContact ? { [firstContact.id]: 'Sent' } : {},
         acknowledgedByContactName: null,
         safetyConfirmedBy: null,
-        scheduleTag: `co-alarm-1-${now}`,
+        scheduleTag: tag,
       };
       await this.repo.createSession(session);
     } else {
       const nextVersion = session.version + 1;
+      const tag = `co-alarm-${nextVersion}-${now}`;
       const updated: BathSession = {
         ...session,
         state: 'CoAlarm',
         coTriggered: true,
         coSource: source,
         coPpmReading: ppmReading,
-        nextEscalationAt: null,
-        alertedContactIds: Array.from(new Set([...session.alertedContactIds, ...alertedIds])),
-        contactStates: { ...session.contactStates, ...contactStates },
+        expiresAt: now,
+        graceEndsAt: null,
+        escalationIntervalSec: Math.max(session.escalationIntervalSec || intervalSec, 15),
+        currentContactIndex: firstContactIdx,
+        nextEscalationAt: nextEscAt,
+        alertedContactIds: firstContact
+          ? Array.from(new Set([...session.alertedContactIds, firstContact.id]))
+          : session.alertedContactIds,
+        contactStates: firstContact
+          ? { ...session.contactStates, [firstContact.id]: 'Sent' }
+          : session.contactStates,
         version: nextVersion,
-        scheduleTag: `co-alarm-${nextVersion}-${now}`,
+        scheduleTag: tag,
       };
       await this.repo.updateSessionConditional(updated, session.version);
       await this.scheduler.cancelForTag?.(session.id, session.scheduleTag);
@@ -801,20 +819,24 @@ export class BathSafeService {
     }
 
     await this.notifier.sendUserCoWarning(user, session.id, buildCoUserWarning(user.language));
-    await Promise.all(
-      contacts.map(async (c) => {
-        const ackUrl = await this.issueAckUrl(session!, c, 'co_ack');
-        const copy = buildCoContactMessage(user.name, c.language, ackUrl);
-        await this.notifier.sendContactAlert({
-          user,
-          contact: c,
-          sessionId: session!.id,
-          kind: 'co_alarm',
-          copy,
-          ackUrl,
-        });
-      })
-    );
+    if (firstContact) {
+      const ackUrl = await this.issueAckUrl(session, firstContact, 'co_ack');
+      const copy = buildCoContactMessage(user.name, firstContact.language, ackUrl);
+      await this.notifier.sendContactAlert({
+        user,
+        contact: firstContact,
+        sessionId: session.id,
+        kind: 'co_alarm',
+        copy,
+        ackUrl,
+      });
+    }
+    if (session.nextEscalationAt) {
+      await this.scheduler.schedule(
+        { sessionId: session.id, kind: 'escalation_step', scheduleTag: session.scheduleTag },
+        session.nextEscalationAt
+      );
+    }
 
     return session;
   }
@@ -929,6 +951,11 @@ export class BathSafeService {
       soundArmed: true,
       soundThresholdDb: 82,
       lastSoundDb: 38,
+      tempArmed: true,
+      tempThresholdC: 42,
+      lastTempC: 27,
+      lastHumidityPct: 54,
+      lastTempAlertAt: null,
       coThresholdPpm: 70,
       pendingCommand: 'none',
       pendingCommandAt: null,
@@ -951,6 +978,11 @@ export class BathSafeService {
       soundArmed: true,
       soundThresholdDb: 82,
       lastSoundDb: 38,
+      tempArmed: true,
+      tempThresholdC: 42,
+      lastTempC: null,
+      lastHumidityPct: null,
+      lastTempAlertAt: null,
       coThresholdPpm: 70,
       pendingCommand: 'none' as const,
       pendingCommandAt: null,
@@ -966,6 +998,8 @@ export class BathSafeService {
       humanSensorArmed?: boolean;
       soundArmed?: boolean;
       soundThresholdDb?: number;
+      tempArmed?: boolean;
+      tempThresholdC?: number;
       coThresholdPpm?: number;
       command?: DeviceCommand;
     }
@@ -978,6 +1012,8 @@ export class BathSafeService {
     if (patch.humanSensorArmed !== undefined) device.humanSensorArmed = patch.humanSensorArmed;
     if (patch.soundArmed !== undefined) device.soundArmed = patch.soundArmed;
     if (patch.soundThresholdDb !== undefined) device.soundThresholdDb = patch.soundThresholdDb;
+    if (patch.tempArmed !== undefined) device.tempArmed = patch.tempArmed;
+    if (patch.tempThresholdC !== undefined) device.tempThresholdC = patch.tempThresholdC;
     if (patch.coThresholdPpm !== undefined) device.coThresholdPpm = patch.coThresholdPpm;
     if (patch.command !== undefined) {
       device.pendingCommand = patch.command;
@@ -1127,56 +1163,138 @@ export class BathSafeService {
     userId: string,
     soundDb: number,
     deviceId?: string
-  ): Promise<{ session: BathSession; message: string }> {
+  ): Promise<{ session: BathSession | null; message: string }> {
     const user = await this.repo.getUserById(userId);
     if (!user) throw new AppError(404, 'User not found');
 
+    const now = Date.now();
     const devs = await this.repo.listDevicesForUser(userId);
     const dev = (deviceId ? devs.find((d) => d.deviceId === deviceId) : devs[0]) ?? null;
     if (dev) {
-      dev.lastSeenAt = Date.now();
+      dev.lastSeenAt = now;
       dev.lastSoundDb = soundDb;
       await this.repo.upsertDevice(dev);
     }
 
-    let session = await this.repo.getActiveOrLatestSession(userId);
+    const session = await this.repo.getActiveOrLatestSession(userId);
+    const refSessionId = session?.id ?? `sound-${now}`;
+    const soundLabel = `${Math.round(soundDb)} dB`;
+
+    const contacts = (await this.repo.listContacts(userId))
+      .filter((c) => c.optedIn)
+      .sort((a, b) => a.priority - b.priority);
+
+    await Promise.all(
+      contacts.map((c) => this.notifier.sendSoundEmailAlert(user, c, refSessionId, soundLabel))
+    );
+
+    return {
+      session,
+      message: `Sound spike (${soundLabel}) recorded — email alert sent to trusted contacts (timer unchanged).`,
+    };
+  }
+
+  async triggerHighTempAlert(
+    userId: string,
+    temperatureC: number,
+    deviceId?: string,
+    humidityPct?: number
+  ): Promise<{ session: BathSession | null; stoppedTimer: boolean; message: string }> {
+    const user = await this.repo.getUserById(userId);
+    if (!user) throw new AppError(404, 'User not found');
+
     const now = Date.now();
-    if (!session || session.state === 'Closed' || session.state === 'SafetyConfirmed') {
-      session = await this.startSession(userId, {
-        durationSec: 600,
-        graceDurationSec: 30,
-        isDemo: false,
-        triggerSource: 'sound_detector',
-      });
+    const devs = await this.repo.listDevicesForUser(userId);
+    const dev = (deviceId ? devs.find((d) => d.deviceId === deviceId) : devs[0]) ?? null;
+    if (dev) {
+      dev.lastSeenAt = now;
+      dev.lastTempC = temperatureC;
+      if (humidityPct !== undefined) dev.lastHumidityPct = humidityPct;
+      dev.lastTempAlertAt = now;
+      await this.repo.upsertDevice(dev);
     }
 
-    const contacts = await this.repo.listContacts(userId);
-    const eligible = contacts.filter((c) => c.optedIn).slice(0, 2);
+    let session = await this.repo.getActiveOrLatestSession(userId);
+    let stoppedTimer = false;
+    if (session && session.state !== 'Closed' && session.state !== 'SafetyConfirmed') {
+      const { session: closed, changed } = transitionComplete(session, now);
+      if (changed) {
+        const closedTemp: BathSession = { ...closed, triggerSource: 'temp_sensor' };
+        await this.repo.updateSessionConditional(closedTemp, session.version);
+        await this.scheduler.cancelForTag?.(session.id, session.scheduleTag);
+        session = closedTemp;
+        stoppedTimer = true;
+      }
+    }
+
+    const contacts = (await this.repo.listContacts(userId))
+      .filter((c) => c.optedIn)
+      .sort((a, b) => a.priority - b.priority);
+    const refSessionId = session?.id ?? `temp-${now}`;
+
     await Promise.all(
-      eligible.map(async (c) => {
-        const ackUrl = await this.issueAckUrl(session!, c, 'overdue_ack');
-        const copy = {
-          subject: `[SOUND DISTRESS ${Math.round(soundDb)} dB] BathSafe Check Needed — ${user.name}`,
-          body: `Hello ${c.name}, BathSafe's bathroom sound detector recorded a sharp acoustic spike (${Math.round(soundDb)} dB) in ${user.name}'s bathroom. Please check on them or tap confirm: ${ackUrl}`,
-          voiceScript: `Urgent BathSafe sound alert. A loud sound spike of ${Math.round(soundDb)} decibels was detected for ${user.name}. Please check on them immediately.`,
-          pollyVoiceId: c.language === 'hi' ? 'Kajal' : 'Aditi',
-          pollyLanguageCode: c.language === 'hi' ? 'hi-IN' : 'en-IN',
-        };
-        await this.notifier.sendContactAlert({
+      contacts.map(async (c) => {
+        const ackUrl = session ? await this.issueAckUrl(session, c, 'overdue_ack') : this.baseUrl;
+        await this.notifier.sendHighTempContactAlert({
           user,
           contact: c,
-          sessionId: session!.id,
-          kind: 'overdue',
-          copy,
+          sessionId: refSessionId,
+          temperatureC,
           ackUrl,
         });
       })
     );
-    await this.notifier.sendUserReminder(user, session.id, 1);
 
     return {
       session,
-      message: `Sound spike (${Math.round(soundDb)} dB) recorded and trusted contacts alerted.`,
+      stoppedTimer,
+      message: `High temperature (${temperatureC.toFixed(1)}°C) alert: ${stoppedTimer ? 'bath timer stopped and ' : ''}email + voice call dispatched to emergency contacts.`,
+    };
+  }
+
+  async handleDeviceTempWebhook(opts: {
+    deviceId: string;
+    timestampSec: number;
+    signatureHex: string;
+    rawBody: string;
+    temperatureC: number;
+    humidityPct?: number;
+  }): Promise<{ ok: true; triggered: boolean; tempArmed: boolean; tempThresholdC: number; stoppedTimer: boolean; message: string }> {
+    const device = await this.verifyAuthorizedDevice(opts);
+    const now = Date.now();
+    device.lastSeenAt = now;
+    device.lastTempC = opts.temperatureC;
+    if (opts.humidityPct !== undefined) device.lastHumidityPct = opts.humidityPct;
+    await this.repo.upsertDevice(device);
+
+    const tempArmed = device.tempArmed ?? true;
+    const tempThresholdC = device.tempThresholdC ?? 42;
+    if (!tempArmed || opts.temperatureC < tempThresholdC) {
+      return {
+        ok: true,
+        triggered: false,
+        tempArmed,
+        tempThresholdC,
+        stoppedTimer: false,
+        message: !tempArmed
+          ? 'Temperature sensor is disarmed.'
+          : `Temperature (${opts.temperatureC.toFixed(1)}°C) is below ${tempThresholdC}°C threshold.`,
+      };
+    }
+
+    const res = await this.triggerHighTempAlert(
+      device.userId,
+      opts.temperatureC,
+      device.deviceId,
+      opts.humidityPct
+    );
+    return {
+      ok: true,
+      triggered: true,
+      tempArmed,
+      tempThresholdC,
+      stoppedTimer: res.stoppedTimer,
+      message: res.message,
     };
   }
 
@@ -1218,84 +1336,143 @@ export class BathSafeService {
 
   /**
    * Hardware Telemetry Heartbeat & App -> Hardware Command Poll (HMAC-SHA256 authenticated).
-   * Pushes live PPM, sound dB, human occupancy & door state up to cloud and returns app commands.
+   * Pushes live PPM, sound dB, temperature, human occupancy, Pi telemetry & door state up to cloud and returns app commands.
    */
   async handleDeviceHeartbeat(opts: {
-    pi?: PiReading;
     deviceId: string;
     timestampSec: number;
     signatureHex: string;
     rawBody: string;
     ppmReading?: number;
     soundDb?: number;
+    temperatureC?: number;
+    humidityPct?: number;
     humanPresent?: boolean;
     doorState?: 'open' | 'closed' | 'unknown';
+    pi?: {
+      temperatureC?: number | null;
+      humidityPct?: number | null;
+      distanceCm?: number | null;
+      motion?: boolean;
+      push?: boolean;
+      event?: { id: string; kind: 'entered' | 'exited' | 'noise' | 'noise_test' | 'co_test' | 'co_reset' };
+    };
   }): Promise<{
-    piVersion?: number;
-    pushSent?: number;
     ok: true;
     doorArmed: boolean;
     humanSensorArmed: boolean;
     soundArmed: boolean;
     soundThresholdDb: number;
+    tempArmed: boolean;
+    tempThresholdC: number;
     coThresholdPpm: number;
     command: DeviceCommand;
+    piVersion?: number;
+    pushSent?: number;
   }> {
     const device = await this.verifyAuthorizedDevice(opts);
     const now = Date.now();
     device.lastSeenAt = now;
     if (opts.ppmReading !== undefined) device.lastPpm = opts.ppmReading;
     if (opts.soundDb !== undefined) device.lastSoundDb = opts.soundDb;
-    if (opts.humanPresent !== undefined) {
-      device.humanPresent = opts.humanPresent;
-      if (opts.humanPresent) device.lastHumanAt = now;
+
+    const incomingTempC =
+      opts.temperatureC ?? (opts.pi?.temperatureC !== null && opts.pi?.temperatureC !== undefined ? opts.pi.temperatureC : undefined);
+    const incomingHumidityPct =
+      opts.humidityPct ?? (opts.pi?.humidityPct !== null && opts.pi?.humidityPct !== undefined ? opts.pi.humidityPct : undefined);
+    if (incomingTempC !== undefined) device.lastTempC = incomingTempC;
+    if (incomingHumidityPct !== undefined) device.lastHumidityPct = incomingHumidityPct;
+
+    const motionHuman = opts.humanPresent ?? opts.pi?.motion;
+    if (motionHuman !== undefined) {
+      device.humanPresent = motionHuman;
+      if (motionHuman) device.lastHumanAt = now;
     }
     if (opts.doorState !== undefined) device.doorState = opts.doorState;
 
-    let notification: { id: string; message: string; urgent: boolean } | undefined;
+    let pushSent = 0;
+    let piEventToRun: { id: string; kind: 'entered' | 'exited' | 'noise' | 'noise_test' | 'co_test' | 'co_reset' } | null = null;
     if (opts.pi) {
-      const { event, push, ...readings } = opts.pi;
-      const events = device.pi?.events ?? [];
-      device.pi = { ...readings, events };
-      device.lastSoundDb = null;
-      device.lastPpm = null;
-      device.doorState = 'unknown';
-      if (event && !events.some(item => item.id === event.id)) {
-        const labels = {
-          entered: 'Possible entry detected',
-          exited: 'Possible exit detected. Confirm completion in the app.',
-          noise: 'Loud noise detected. Please check the room.',
-          noise_test: 'TEST ONLY · Sound alarm simulation',
-          co_test: 'TEST ONLY · Simulated CO alarm. No gas measurement.',
-          co_reset: 'CO simulation cleared. Gas remains unmeasured.',
-        };
-        const message = labels[event.kind];
-        device.pi.events = [{ ...event, at: now, message }, ...events].slice(0, 8);
-        const enabled = event.kind === 'noise' ? device.soundArmed !== false
-          : ['entered', 'exited'].includes(event.kind) ? device.doorArmed !== false : false;
-        if (push && enabled) notification = { id: event.id, message, urgent: event.kind === 'noise' };
+      const prevEvents = device.pi?.events ?? [];
+      let nextEvents = prevEvents;
+      if (opts.pi.event) {
+        const dup = prevEvents.some((e) => e.id === opts.pi!.event!.id);
+        if (!dup) {
+          piEventToRun = opts.pi.event;
+          const labelMap: Record<string, string> = {
+            entered: 'Occupancy entered detected',
+            exited: 'Bathroom exit / empty detected',
+            noise: 'Acoustic distress detected',
+            noise_test: 'Sound alert test triggered',
+            co_test: 'Simulated CO alarm (no gas measurement)',
+            co_reset: 'CO alarm reset on unit',
+          };
+          nextEvents = [
+            {
+              id: opts.pi.event.id,
+              kind: opts.pi.event.kind,
+              message: labelMap[opts.pi.event.kind] ?? opts.pi.event.kind,
+              at: now,
+            },
+            ...prevEvents,
+          ].slice(0, 12);
+        }
       }
+      device.pi = {
+        temperatureC: opts.pi.temperatureC ?? device.pi?.temperatureC ?? null,
+        humidityPct: opts.pi.humidityPct ?? device.pi?.humidityPct ?? null,
+        distanceCm: opts.pi.distanceCm ?? device.pi?.distanceCm ?? null,
+        motion: opts.pi.motion ?? device.pi?.motion ?? false,
+        events: nextEvents,
+      };
     }
 
     const command = device.pendingCommand ?? 'none';
     device.pendingCommand = 'none';
     device.pendingCommandAt = null;
+    const prevTempAlertAt = device.lastTempAlertAt ?? null;
     await this.repo.upsertDevice(device);
 
-    // Pi events never invoke contact escalation, CO overrides or automatic session completion.
-    const pushSent = notification ? await createWebPushSender(this.repo)({
-      userId: device.userId, title: 'BathSafe · ' + device.label,
-      body: notification.message, tag: 'pi-' + notification.id, urgent: notification.urgent,
-    }) : 0;
+    const doorArmed = device.doorArmed ?? true;
+    const soundArmed = device.soundArmed ?? true;
+    const tempArmed = device.tempArmed ?? true;
+    const soundThresholdDb = device.soundThresholdDb ?? 82;
+    const tempThresholdC = device.tempThresholdC ?? 42;
+    const coThresholdPpm = device.coThresholdPpm ?? 70;
+
+    if (piEventToRun) {
+      if (piEventToRun.kind === 'co_test') {
+        await this.triggerCoAlarm(device.userId, 'pi_gateway', opts.ppmReading ?? 150);
+        pushSent = 1;
+      } else if ((piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited') && doorArmed) {
+        await this.handleDoorSensorEvent(device.userId, piEventToRun.kind);
+      } else if ((piEventToRun.kind === 'noise' || piEventToRun.kind === 'noise_test') && soundArmed) {
+        await this.triggerSoundDistress(device.userId, opts.soundDb ?? 88, device.deviceId);
+        pushSent = 1;
+      }
+    }
+
+    if (
+      tempArmed &&
+      incomingTempC !== undefined &&
+      incomingTempC >= tempThresholdC &&
+      (!prevTempAlertAt || now - prevTempAlertAt > 120_000)
+    ) {
+      await this.triggerHighTempAlert(device.userId, incomingTempC, device.deviceId, incomingHumidityPct);
+      pushSent = 1;
+    }
+
     return {
-      ...(opts.pi ? { piVersion: 1, pushSent } : {}),
       ok: true,
-      doorArmed: device.doorArmed ?? true,
+      doorArmed,
       humanSensorArmed: device.humanSensorArmed ?? true,
-      soundArmed: device.soundArmed ?? true,
-      soundThresholdDb: device.soundThresholdDb ?? 82,
-      coThresholdPpm: device.coThresholdPpm ?? 70,
+      soundArmed,
+      soundThresholdDb,
+      tempArmed,
+      tempThresholdC,
+      coThresholdPpm,
       command,
+      ...(opts.pi ? { piVersion: 1, pushSent } : {}),
     };
   }
 
@@ -1395,10 +1572,10 @@ export class BathSafeService {
     }
 
     if (active && active.state !== 'Closed' && active.state !== 'SafetyConfirmed') {
-      await this.notifier.sendUserReminder(user, active.id, 1);
+      const completed = await this.completeSession(userId, active.id);
       return {
-        session: active,
-        message: 'Door exit detected — please confirm "I’m done" on your phone, watch, or Alexa.',
+        session: completed,
+        message: 'Bathroom exit / empty detected — BathSafe automatically marked "I’m out" and stopped the timer.',
       };
     }
     return { session: active, message: 'Door exit logged (no open bath session).' };
