@@ -6,6 +6,7 @@ import type {
   AlertEvent,
   BathSession,
   DeviceRegistration,
+  HubLink,
   StoredContactRecord,
   StoredUserRecord,
   TrustedContact,
@@ -105,8 +106,8 @@ export class MockCognitoAuthService implements AuthService {
         `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(tokenJson.id_token)}`
       );
       if (!infoRes.ok) throw new Error('Google token verification failed');
-      const info = (await infoRes.json()) as { aud?: string; email?: string; name?: string; sub?: string };
-      if (info.aud !== this.googleClientId || !info.email) throw new Error('Google account mismatch');
+      const info = (await infoRes.json()) as { aud?: string; email?: string; name?: string; sub?: string; email_verified?: string };
+      if (info.aud !== this.googleClientId || !info.email || !info.sub || info.email_verified !== 'true') throw new Error('Google account mismatch');
       const email = info.email.toLowerCase();
       const sub = `google-${info.sub ?? email}`;
       return {
@@ -425,7 +426,32 @@ export class InMemoryDynamoTestRepo implements StorageRepository {
     return this.alerts.filter((a) => a.sessionId === sessionId);
   }
 
-  async upsertDevice(device: DeviceRegistration): Promise<void> {
+  links: Record<string, HubLink> = {};
+
+  async getHubLink(userId: string): Promise<HubLink | null> {
+    return structuredClone(this.links[userId] ?? null);
+  }
+
+  async changeHubLink(before: HubLink | null, after: HubLink | null, session?: BathSession) {
+    const ids = [before?.owner, before?.member, after?.owner, after?.member];
+    for (const id of ids) {
+      if (!id) continue;
+      const expected = before && (id === before.owner || id === before.member) ? before.revision : undefined;
+      if (this.links[id]?.revision !== expected) return false;
+    }
+    if (session && this.sessions[session.id]) return false;
+    for (const id of ids) if (id) delete this.links[id];
+    if (after) {
+      this.links[after.owner] = structuredClone(after);
+      if (after.member) this.links[after.member] = structuredClone(after);
+    }
+    if (session) this.sessions[session.id] = structuredClone(session);
+    return true;
+  }
+
+  async upsertDevice(device: DeviceRegistration, createOnly = false): Promise<void> {
+    const existing = this.devices[device.deviceId];
+    if (existing && (createOnly || existing.userId !== device.userId)) throw new OptimisticLockError();
     this.devices[device.deviceId] = structuredClone(device);
   }
 

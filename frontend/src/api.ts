@@ -299,6 +299,15 @@ export const api = {
       body: JSON.stringify({ temperatureC, ...(deviceId ? { deviceId } : {}) }),
     }),
 
+  inviteHub: (deviceId: string, email: string) =>
+    request<{ code: string; expires: number }>('/api/hub-sharing/invite', {
+      method: 'POST', body: JSON.stringify({ deviceId, email }),
+    }),
+  joinHub: (code: string) => request<{ ok: boolean }>('/api/hub-sharing/join', {
+    method: 'POST', body: JSON.stringify({ code }),
+  }),
+  leaveHub: () => request<{ ok: boolean }>('/api/hub-sharing', { method: 'DELETE' }),
+
   listDevices: () => request<{ devices: DeviceInfo[] }>('/api/devices'),
 
   registerDevice: (deviceId: string, label: string) =>

@@ -33,6 +33,7 @@ import type { AuthService } from '../services/CognitoAuthService.js';
 
 export interface AuthenticatedRequest extends Request {
   authUserId?: string;
+  authEmail?: string;
   rawBody?: string;
 }
 
@@ -123,11 +124,6 @@ export function createApp(service: BathSafeService, opts: CreateAppOptions): exp
   app.use('/api', apiLimiter);
 
   const requireAuth = async (req: AuthenticatedRequest, _res: Response, next: NextFunction) => {
-    const cognitoSub = req.header('x-cognito-sub');
-    if (cognitoSub && process.env.AWS_LAMBDA_FUNCTION_NAME) {
-      req.authUserId = cognitoSub;
-      return next();
-    }
     const header = req.header('authorization');
     if (!header || !header.startsWith('Bearer ')) {
       return next(new AppError(401, 'Missing or invalid authorization token'));
@@ -138,6 +134,7 @@ export function createApp(service: BathSafeService, opts: CreateAppOptions): exp
       return next(new AppError(401, 'Invalid or expired Cognito token'));
     }
     req.authUserId = verified.bathsafeUserId;
+    req.authEmail = verified.email;
     return next();
   };
 
@@ -449,6 +446,31 @@ export function createApp(service: BathSafeService, opts: CreateAppOptions): exp
     } catch (err) {
       next(err);
     }
+  });
+
+  app.post('/api/hub-sharing/invite', requireAuth, authLimiter, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const body = validate(z.object({
+        deviceId: z.string().regex(/^[a-zA-Z0-9_-]{3,64}$/),
+        email: z.string().trim().email().max(254).toLowerCase(),
+      }).strict(), req.body);
+      res.set('Cache-Control', 'no-store').json(await service.inviteToHub(req.authUserId!, body.deviceId, body.email));
+    } catch (err) { next(err); }
+  });
+
+  app.post('/api/hub-sharing/join', requireAuth, authLimiter, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const body = validate(z.object({
+        code: z.string().trim().regex(/^[a-zA-Z0-9_-]{3,64}[.][a-f0-9]{36}$/),
+      }).strict(), req.body);
+      res.json(await service.joinHub(req.authUserId!, req.authEmail ?? '', body.code));
+    } catch (err) { next(err); }
+  });
+
+  app.delete('/api/hub-sharing', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+    try {
+      res.json(await service.leaveHub(req.authUserId!));
+    } catch (err) { next(err); }
   });
 
   app.get('/api/devices', requireAuth, async (req: AuthenticatedRequest, res, next) => {

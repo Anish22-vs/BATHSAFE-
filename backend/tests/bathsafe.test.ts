@@ -815,4 +815,84 @@ describe('BathSafe Pure-AWS Security, KMS, IoT Core, Translate & State Machine T
     expect(dupRes.status).toBe(200);
     expect((await h.service.getActiveOrLatestSession(reg.user.id))!.state).toBe('Closed');
   });
+
+  it('shares readings by one-time invitation and routes signed events to the timer holder only', async () => {
+    const h = await createHarness();
+    cleanups.push(h.close);
+    const login = (name: string) => h.service.loginWithGoogleCode('google-preview:' + name + '@gmail.com', 'https://example.org');
+    const [a, b, stranger] = await Promise.all(['first', 'second', 'third'].map(login));
+    const owner = a.user.id, member = b.user.id;
+    const { deviceId, secret } = await h.service.registerDevice(owner, 'hub-private', 'Bathroom');
+    const contact = async (id: string, name: string) => {
+      const c = await h.service.addContact(id, { name, email: name + '@example.org', phone: '+919800000002', language: 'en' });
+      await h.service.confirmContactOptIn(id, c.id);
+      return c.id;
+    };
+    const first = await contact(owner, 'First');
+    const second = await contact(member, 'Second');
+    const event = (kind: 'entered' | 'noise' | 'co_test') => {
+      const pi = { event: { id: crypto.randomUUID(), kind }, temperatureC: 28 };
+      const ts = Math.floor(Date.now() / 1000);
+      const rawBody = JSON.stringify({ deviceId, pi });
+      return h.service.handleDeviceHeartbeat({ deviceId, timestampSec: ts, rawBody, pi,
+        signatureHex: signDeviceRequest(deviceId, ts, rawBody, secret) });
+    };
+    const post = (path: string, token: string, body: object) => fetch(h.baseUrl + '/api/hub-sharing/' + path, {
+      method: 'POST', body: JSON.stringify(body),
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    });
+    const invite = await post('invite', a.token, { deviceId, email: b.user.email });
+    expect(invite.status).toBe(200);
+    const { code } = await invite.json() as { code: string };
+    expect((await post('join', stranger.token, { code })).status).toBe(400);
+    expect(await h.service.listDevices(member)).toEqual([]);
+    expect((await post('join', b.token, { code })).status).toBe(200);
+    expect((await post('join', b.token, { code })).status).toBe(400);
+    await expect(h.service.controlDevice(member, deviceId, { soundArmed: false })).rejects.toThrow();
+    await expect(h.service.rotateDeviceSecret(member, deviceId)).rejects.toThrow();
+    await expect(h.service.registerDevice(member, deviceId, 'Overwrite')).rejects.toThrow();
+    await event('entered');
+    await event('noise');
+    expect(Object.keys(h.repo.sessions)).toHaveLength(0);
+    const view = await h.service.getBootstrap(member);
+    expect(view.contacts.map(c => c.id)).toEqual([second]);
+    expect(view.devices[0]).toMatchObject({ sharing: 'member', sharedTimer: 'idle', pi: { temperatureC: 28 } });
+    for (const key of ['secretHash', 'pendingCommand', 'userId']) expect(view.devices[0]).not.toHaveProperty(key);
+    const sounds = () => h.repo.alerts.filter(x => x.subject?.includes('Sound Sensor')).map(x => x.contactId);
+    expect(sounds()).toEqual([]);
+    const timer = await h.service.startSession(member, { isDemo: false });
+    await expect(h.service.startSession(owner, { isDemo: false })).rejects.toThrow(/already in use/);
+    h.repo.sessions[timer.id].state = 'Grace';
+    await event('noise');
+    expect(sounds()).toEqual([second]);
+    await h.service.completeSession(member, timer.id);
+    const next = await h.service.startSession(owner, { isDemo: false });
+    await event('noise');
+    expect(sounds().sort()).toEqual([first, second].sort());
+    await event('co_test');
+    expect(h.repo.sessions[next.id].coTriggered).toBe(true);
+    expect(h.repo.sessions[timer.id].coTriggered).toBe(false);
+    await h.service.leaveHub(owner);
+    expect(await h.service.listDevices(member)).toEqual([]);
+    expect((await h.repo.getDevice(deviceId))?.secretHash).toBe(secret);
+  });
+
+  it('rejects expired codes and makes simultaneous shared timer claims exclusive', async () => {
+    const h = await createHarness();
+    cleanups.push(h.close);
+    const a = await h.service.loginWithGoogleCode('google-preview:a@gmail.com', 'https://example.org');
+    const b = await h.service.loginWithGoogleCode('google-preview:b@gmail.com', 'https://example.org');
+    const { deviceId } = await h.service.registerDevice(a.user.id, 'hub-race', 'Bathroom');
+    const invite = () => h.service.inviteToHub(a.user.id, deviceId, b.user.email);
+    const expired = await invite();
+    h.repo.links[a.user.id].invite!.expires = 1;
+    await expect(h.service.joinHub(b.user.id, b.user.email, expired.code)).rejects.toThrow();
+    await h.service.joinHub(b.user.id, b.user.email, (await invite()).code);
+    const results = await Promise.allSettled([a,b].map(x => h.service.startSession(x.user.id, { isDemo: false })));
+    expect(results.filter(x => x.status === 'fulfilled')).toHaveLength(1);
+    expect(Object.keys(h.repo.sessions)).toHaveLength(1);
+    await h.service.leaveHub(b.user.id);
+    expect(await h.repo.getHubLink(a.user.id)).toBeNull();
+  });
+
 });

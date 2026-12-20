@@ -7,6 +7,7 @@ import {
   PutCommand,
   QueryCommand,
   UpdateCommand,
+  TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { FieldCipher } from '../domain/crypto.js';
 import { awsEfficiency } from '../services/AwsEfficiencyTracker.js';
@@ -15,6 +16,7 @@ import type {
   AlertEvent,
   BathSession,
   DeviceRegistration,
+  HubLink,
   StoredContactRecord,
   StoredUserRecord,
   TrustedContact,
@@ -336,6 +338,7 @@ export class DynamoRepository implements StorageRepository {
     const res = await this.doc.send(
       new GetCommand({
         TableName: this.tables.sessionsTable,
+        ConsistentRead: true,
         Key: { id: sessionId },
       })
     );
@@ -456,11 +459,46 @@ export class DynamoRepository implements StorageRepository {
     return (res.Items ?? []) as AlertEvent[];
   }
 
-  async upsertDevice(device: DeviceRegistration): Promise<void> {
+  async getHubLink(userId: string): Promise<HubLink | null> {
+    const res = await this.doc.send(new GetCommand({
+      TableName: this.tables.alertsTable, ConsistentRead: true,
+      Key: { pk: 'HUBLINK#' + userId, sk: 'META' },
+    }));
+    return (res.Item?.link as HubLink | undefined) ?? null;
+  }
+
+  async changeHubLink(before: HubLink | null, after: HubLink | null, session?: BathSession) {
+    const ids = new Set([before?.owner, before?.member, after?.owner, after?.member]);
+    const writes = [...ids].filter((id): id is string => !!id).map(id => {
+      const key = { pk: 'HUBLINK#' + id, sk: 'META' };
+      const check = before && (id === before.owner || id === before.member)
+        ? { ConditionExpression: 'revisionId = :rev', ExpressionAttributeValues: { ':rev': before.revision } }
+        : { ConditionExpression: 'attribute_not_exists(pk)' };
+      const opts = { TableName: this.tables.alertsTable, ...check };
+      return after && (id === after.owner || id === after.member)
+        ? { Put: { ...opts, Item: { ...key, revisionId: after.revision, link: after } } }
+        : { Delete: { ...opts, Key: key } };
+    });
+    try {
+      await this.doc.send(new TransactWriteCommand({ TransactItems: [
+        ...writes,
+        ...(session ? [{ Put: { TableName: this.tables.sessionsTable, Item: session,
+          ConditionExpression: 'attribute_not_exists(id)' } }] : []),
+      ] }));
+      return true;
+    } catch (err) {
+      if (err instanceof Error && err.name === 'TransactionCanceledException') return false;
+      throw err;
+    }
+  }
+
+  async upsertDevice(device: DeviceRegistration, createOnly = false): Promise<void> {
     awsEfficiency.recordDynamo('write');
     await this.doc.send(
       new PutCommand({
         TableName: this.tables.alertsTable,
+        ConditionExpression: createOnly ? 'attribute_not_exists(pk)' : 'attribute_not_exists(pk) OR userId = :owner',
+        ...(!createOnly ? { ExpressionAttributeValues: { ':owner': device.userId } } : {}),
         Item: {
           pk: `DEVICE#${device.deviceId}`,
           sk: 'META',
@@ -475,6 +513,7 @@ export class DynamoRepository implements StorageRepository {
     const res = await this.doc.send(
       new GetCommand({
         TableName: this.tables.alertsTable,
+        ConsistentRead: true,
         Key: { pk: `DEVICE#${deviceId}`, sk: 'META' },
       })
     );

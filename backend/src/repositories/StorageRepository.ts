@@ -4,6 +4,7 @@ import type {
   AlertEvent,
   BathSession,
   DeviceRegistration,
+  HubLink,
   TrustedContact,
   User,
 } from '../domain/types.js';
@@ -76,7 +77,10 @@ export interface StorageRepository {
   listAlertsForSession(sessionId: string): Promise<AlertEvent[]>;
 
   // Devices (Arduino CO Test Gateways)
-  upsertDevice(device: DeviceRegistration): Promise<void>;
+  getHubLink(userId: string): Promise<HubLink | null>;
+  // Conditional write of both membership keys and optionally a new timer.
+  changeHubLink(before: HubLink | null, after: HubLink | null, session?: BathSession): Promise<boolean>;
+  upsertDevice(device: DeviceRegistration, createOnly?: boolean): Promise<void>;
   getDevice(deviceId: string): Promise<DeviceRegistration | null>;
   listDevicesForUser(userId: string): Promise<DeviceRegistration[]>;
 

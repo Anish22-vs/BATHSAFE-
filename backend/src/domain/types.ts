@@ -185,3 +185,15 @@ export interface DeviceRegistration {
   lastPpm: number | null;
   createdAt: number;
 }
+
+// Separate from frequently updated telemetry. Neither pairing keys nor account
+// contact lists belong in a share record or invitation.
+export interface HubLink {
+  owner: string;
+  member?: string;
+  deviceId: string;
+  revision: string;
+  invite?: { digest: string; expires: number };
+  sessionId?: string;
+  joinedAt?: number;
+}

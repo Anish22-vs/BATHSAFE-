@@ -399,6 +399,13 @@ export function App() {
   }, [session?.state]);
 
   function handleLogout() {
+    setProvisionedSecret(null);
+    setContacts([]);
+    setHistory([]);
+    setAlerts([]);
+    setOutbox([]);
+    setSmsOutbox([]);
+    setDevices([]);
     stopRepeatingAlarm();
     setStoredToken(null);
     setUser(null);
@@ -1185,6 +1192,14 @@ export function App() {
         {error && <div className="banner banner-co">{error}</div>}
         {toast && <div className="banner banner-ok">{toast}</div>}
 
+        {devices.filter(d => d.sharedTimer).map(d => (
+          <div className="card" role="status" key={d.deviceId}>
+            <strong>Shared hub · {d.label}</strong>
+            <p>{d.sharedTimer === 'busy' ? 'Another account is using this hub. Wait until their timer ends.' :
+              d.sharedTimer === 'mine' ? 'Your timer is active. Alerts use your contacts. Finish your timer manually.' :
+              'Start your timer before entering. Without a timer, shared sensor events appear here without contacting anyone.'}</p>
+          </div>
+        ))}
         {user.elderMode ? (
           <>
             {/* 1-Tap Language strip right on Elder Mode */}

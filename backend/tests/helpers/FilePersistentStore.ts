@@ -12,6 +12,7 @@ import type {
   AlertEvent,
   BathSession,
   DeviceRegistration,
+  HubLink,
   StoredContactRecord,
   StoredUserRecord,
   TrustedContact,
@@ -29,6 +30,7 @@ export interface PushSubscriptionRecord {
 }
 
 interface DbSnapshot {
+  links: Record<string, HubLink>;
   users: Record<string, StoredUserRecord>;
   contacts: Record<string, StoredContactRecord[]>;
   sessions: Record<string, BathSession>;
@@ -101,6 +103,7 @@ export class PersistentLocalRepository extends InMemoryDynamoTestRepo {
       if (raw.sessions) Object.assign(this.sessions, raw.sessions);
       if (raw.ackTokens) Object.assign(this.ackTokens, raw.ackTokens);
       if (raw.alerts) this.alerts.push(...raw.alerts);
+      if (raw.links) Object.assign(this.links, raw.links);
       if (raw.devices) Object.assign(this.devices, raw.devices);
       if (raw.pushSubscriptions) this.pushSubscriptions = raw.pushSubscriptions;
     } catch (err) {
@@ -120,6 +123,7 @@ export class PersistentLocalRepository extends InMemoryDynamoTestRepo {
       ackTokens: this.ackTokens,
       alerts: this.alerts,
       devices: this.devices,
+      links: this.links,
       pushSubscriptions: this.pushSubscriptions,
     };
     const tmpPath = `${this.dbPath}.tmp`;
@@ -194,8 +198,14 @@ export class PersistentLocalRepository extends InMemoryDynamoTestRepo {
     this.scheduleSave();
   }
 
-  override async upsertDevice(device: DeviceRegistration): Promise<void> {
-    await super.upsertDevice(device);
+  override async changeHubLink(before: HubLink | null, after: HubLink | null, session?: BathSession) {
+    const ok = await super.changeHubLink(before, after, session);
+    if (ok) this.flushSync();
+    return ok;
+  }
+
+  override async upsertDevice(device: DeviceRegistration, createOnly = false): Promise<void> {
+    await super.upsertDevice(device, createOnly);
     this.flushSync();
   }
 
@@ -301,6 +311,13 @@ export class PersistentLocalAuthService extends MockCognitoAuthService {
       return { bathsafeUserId: data.bathsafeUserId, sub: data.sub, email: data.email };
     }
     return super.verifyToken(token);
+  }
+
+  override async exchangeGoogleCode(code: string, redirectUri?: string) {
+    if (!this.isGoogleEnabled() || code.startsWith('google-preview:')) {
+      throw new Error('Google sign-in requires configured OAuth credentials');
+    }
+    return super.exchangeGoogleCode(code, redirectUri);
   }
 
   private hashPassword(password: string, salt = crypto.randomBytes(16).toString('hex')) {

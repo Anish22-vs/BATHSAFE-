@@ -1,3 +1,4 @@
+import { HubSharing, SharedReadings } from './HubSharing';
 import { useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Bell, Check, Copy, Cpu, DoorOpen, KeyRound, LogOut, Mic, Plus, ShieldCheck, Thermometer, UserCheck, Volume2, VolumeX } from 'lucide-react';
 import { api } from '../api';
@@ -330,7 +331,7 @@ export function HardwareControlPanel({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const activeDeviceId = provisionedSecret?.deviceId ?? devices[0]?.deviceId ?? 'bathsafe-arduino-01';
+  const activeDeviceId = provisionedSecret?.deviceId ?? devices.find(d => d.sharing !== 'member')?.deviceId ?? 'bathsafe-arduino-01';
   const activeSecret = provisionedSecret?.secret ?? 'bathsafe-arduino-demo-secret-2026';
   const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4000';
 
@@ -360,6 +361,7 @@ export function HardwareControlPanel({
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18, minWidth: 0 }}>
+      <HubSharing devices={devices} refresh={onRefresh} />
       <div className="card" style={{ minWidth: 0 }}>
         <div className="row-between" style={{ marginBottom: 12 }}>
           <div>
@@ -373,6 +375,7 @@ export function HardwareControlPanel({
         </div>
 
         {devices.map((d) => {
+          if (d.sharing === 'member') return <SharedReadings key={d.deviceId} device={d} />;
           const thresholdVal = thresholdDrafts[d.deviceId] ?? d.coThresholdPpm ?? 70;
           const soundThresholdVal = soundDrafts[d.deviceId] ?? d.soundThresholdDb ?? 82;
           const tempThresholdVal = tempDrafts[d.deviceId] ?? d.tempThresholdC ?? 42;
@@ -811,7 +814,11 @@ export function HardwareControlPanel({
           }}
           onSubmit={async (e) => {
             e.preventDefault();
-            const res = await api.registerDevice(newDevId, newDevLabel);
+            const res = await api.registerDevice(newDevId, newDevLabel).catch(err => {
+              onToast(err.message);
+              return null;
+            });
+            if (!res) return;
             onProvisionedSecret(res);
             await onRefresh();
             onToast(`Paired ${res.deviceId}.`);

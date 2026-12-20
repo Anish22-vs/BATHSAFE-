@@ -87,6 +87,8 @@ export interface AlertEvent {
 export type DeviceCommand = 'none' | 'test_siren' | 'silence_siren' | 'reset_alarm';
 
 export interface DeviceInfo {
+  sharing?: 'owner' | 'member' | 'pending';
+  sharedTimer?: 'idle' | 'mine' | 'busy';
   deviceId: string;
   label: string;
   iotThingName?: string;

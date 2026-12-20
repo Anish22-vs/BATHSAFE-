@@ -28,6 +28,7 @@ import type {
   BathSession,
   DeviceCommand,
   DeviceRegistration,
+  HubLink,
   Language,
   TrustedContact,
   User,
@@ -134,7 +135,10 @@ export class BathSafeService {
 
   async loginWithGoogleCode(code: string, redirectUri: string): Promise<AuthResponse> {
     const oauth = await this.auth.exchangeGoogleCode(code, redirectUri);
-    let user = await this.repo.getUserByEmail(oauth.email);
+    let user = await this.repo.getUserById(oauth.sub);
+    if (!user && await this.repo.getUserByEmail(oauth.email)) {
+      throw new AppError(409, 'This email already has a different sign-in method. Use that method.');
+    }
     if (!user) {
       user = {
         id: oauth.sub || crypto.randomUUID(),
@@ -404,7 +408,16 @@ export class BathSafeService {
       scheduleTag: `active-1-${expiresAt}`,
     };
 
-    await this.repo.createSession(session);
+    const link = await this.repo.getHubLink(userId);
+    if (link?.member) {
+      if (await this.linkedTimer(link)) throw new AppError(409, 'Shared hub is already in use.');
+      const claimed = await this.repo.changeHubLink(link, {
+        ...link, sessionId: session.id, revision: crypto.randomUUID(),
+      }, session);
+      if (!claimed) throw new AppError(409, 'Shared hub changed. Refresh and retry.');
+    } else {
+      await this.repo.createSession(session);
+    }
     await this.scheduler.schedule(
       { sessionId: session.id, kind: 'timer_expired', scheduleTag: session.scheduleTag },
       expiresAt
@@ -935,6 +948,79 @@ export class BathSafeService {
     };
   }
 
+  private invitationHash(code: string, email: string) {
+    return crypto.createHash('sha256').update(code + ':' + email.trim().toLowerCase()).digest('hex');
+  }
+
+  private async openTimer(id: string) {
+    const session = await this.repo.getActiveOrLatestSession(id);
+    return session && !['Closed', 'SafetyConfirmed'].includes(session.state) ? session : null;
+  }
+
+  private async linkedTimer(link: HubLink) {
+    if (!link.sessionId) return null;
+    const timer = await this.repo.getSessionById(link.sessionId);
+    if (!timer || (timer.userId !== link.owner && timer.userId !== link.member)) {
+      throw new AppError(409, 'Unable to confirm the current timer. Refresh before continuing.');
+    }
+    return ['Closed', 'SafetyConfirmed'].includes(timer.state) ? null : timer;
+  }
+
+  async inviteToHub(userId: string, deviceId: string, email: string) {
+    const [user, hub, before] = await Promise.all([
+      this.getProfile(userId), this.repo.getDevice(deviceId), this.repo.getHubLink(userId),
+    ]);
+    if (!hub || hub.userId !== userId) throw new AppError(404, 'Hub not found');
+    if (user.email.endsWith('@bathsafe.local') || deviceId === 'bathsafe-arduino-01'
+      || user.email.toLowerCase() === email.toLowerCase() || email.endsWith('@bathsafe.local')) {
+      throw new AppError(400, 'Use two different personal accounts and a privately paired hub.');
+    }
+    if (before?.member) throw new AppError(409, 'End the existing share first.');
+    const code = deviceId + '.' + crypto.randomBytes(18).toString('hex');
+    const expires = Date.now() + 15 * 60_000;
+    const after = { owner: userId, deviceId, revision: crypto.randomUUID(),
+      invite: { digest: this.invitationHash(code, email), expires } };
+    if (!await this.repo.changeHubLink(before, after)) throw new AppError(409, 'Refresh and retry.');
+    return { code, expires };
+  }
+
+  async joinHub(userId: string, loginEmail: string, code: string) {
+    const hub = await this.repo.getDevice(code.split('.')[0]);
+    const before = hub && await this.repo.getHubLink(hub.userId);
+    if (!hub || !before?.invite || before.owner !== hub.userId || before.owner === userId ||
+      before.deviceId !== hub.deviceId || before.invite.expires <= Date.now() ||
+      !loginEmail || loginEmail.endsWith('@bathsafe.local') ||
+      before.invite.digest !== this.invitationHash(code, loginEmail)) {
+      throw new AppError(400, 'Check the invitation, signed-in email and 15-minute expiry.');
+    }
+    await this.getProfile(userId);
+    if (await this.openTimer(userId) || await this.openTimer(before.owner)) {
+      throw new AppError(409, 'Both accounts must finish their timers before sharing.');
+    }
+    const after = { owner: before.owner, deviceId: hub.deviceId, member: userId,
+      revision: crypto.randomUUID(), joinedAt: Date.now() };
+    if (!await this.repo.changeHubLink(before, after)) {
+      throw new AppError(409, 'Invitation already used or account linked to another hub.');
+    }
+    return { ok: true };
+  }
+
+  async leaveHub(userId: string) {
+    const link = await this.repo.getHubLink(userId);
+    if (!link || (userId !== link.owner && userId !== link.member)) throw new AppError(404, 'No sharing link');
+    if (!await this.repo.changeHubLink(link, null)) throw new AppError(409, 'Refresh and retry.');
+    return { ok: true };
+  }
+
+  // Never guess who entered a shared room. Only an explicit timer selects a contact list.
+  private async hubAudience(device: DeviceRegistration) {
+    const link = await this.repo.getHubLink(device.userId);
+    if (link?.member && link.owner === device.userId && link.deviceId === device.deviceId) {
+      return { shared: true, recipient: (await this.linkedTimer(link))?.userId ?? null };
+    }
+    return { shared: false, recipient: device.userId };
+  }
+
   async registerDevice(userId: string, deviceId: string, label: string): Promise<{ deviceId: string; secret: string }> {
     const secret = crypto.randomBytes(24).toString('hex');
     const reg: DeviceRegistration = {
@@ -963,13 +1049,32 @@ export class BathSafeService {
       lastPpm: 4,
       createdAt: Date.now(),
     };
-    await this.repo.upsertDevice(reg);
+    if (await this.repo.getDevice(deviceId)) throw new AppError(409, 'Hub already paired. Use an invitation to join it.');
+    try {
+      await this.repo.upsertDevice(reg, true);
+    } catch (err) {
+      if (err instanceof OptimisticLockError || (err instanceof Error && err.name === 'ConditionalCheckFailedException'))
+        throw new AppError(409, 'Hub already paired.');
+      throw err;
+    }
     return { deviceId, secret };
   }
 
-  async listDevices(userId: string): Promise<Array<Omit<DeviceRegistration, 'secretHash'>>> {
-    const devs = await this.repo.listDevicesForUser(userId);
-    return devs.map(({ secretHash: _s, ...rest }) => ({
+  async listDevices(userId: string) {
+    const [owned, link] = await Promise.all([this.repo.listDevicesForUser(userId), this.repo.getHubLink(userId)]);
+    const devs = [...owned];
+    if (link?.member === userId) {
+      const shared = await this.repo.getDevice(link.deviceId);
+      if (shared?.userId === link.owner) devs.unshift(shared);
+    }
+    const timer = link?.member ? await this.linkedTimer(link) : null;
+    return devs.map(({ secretHash: _s, ...rest }) => {
+      const connected = link?.deviceId === rest.deviceId && !!link.member;
+      const guest = connected && link?.member === userId;
+      if (guest && rest.pi) {
+        rest.pi = { ...rest.pi, events: rest.pi.events.filter(e => e.at >= (link?.joinedAt ?? Infinity)) };
+      }
+      const view = {
       doorState: 'unknown' as const,
       doorArmed: true,
       humanSensorArmed: true,
@@ -987,7 +1092,19 @@ export class BathSafeService {
       pendingCommand: 'none' as const,
       pendingCommandAt: null,
       ...rest,
-    }));
+      sharing: connected ? (guest ? 'member' : 'owner') :
+        link?.deviceId === rest.deviceId && link.invite && link.invite.expires > Date.now() ? 'pending' : undefined,
+      sharedTimer: connected ? (timer ? (timer.userId === userId ? 'mine' : 'busy') : 'idle') : undefined,
+    };
+    if (!guest) return view;
+    // Allowlist readings only. No command queue, account IDs or registration metadata.
+    return {
+      deviceId: view.deviceId, label: view.label, lastSeenAt: view.lastSeenAt, lastPpm: view.lastPpm,
+      humanPresent: view.humanPresent, doorState: view.doorState, lastSoundDb: view.lastSoundDb,
+      lastTempC: view.lastTempC, lastHumidityPct: view.lastHumidityPct, pi: view.pi,
+      sharing: view.sharing, sharedTimer: view.sharedTimer,
+    };
+    });
   }
 
   async controlDevice(
@@ -1070,7 +1187,9 @@ export class BathSafeService {
     device.lastPpm = opts.ppmReading;
     await this.repo.upsertDevice(device);
 
-    return this.triggerCoAlarm(device.userId, 'arduino_webhook', opts.ppmReading);
+    const { recipient } = await this.hubAudience(device);
+    if (!recipient) throw new AppError(409, 'Shared hub has no selected timer');
+    return this.triggerCoAlarm(recipient, 'arduino_webhook', opts.ppmReading);
   }
 
   /**
@@ -1116,6 +1235,10 @@ export class BathSafeService {
     const humanSensorArmed = device.humanSensorArmed ?? true;
     const coThresholdPpm = device.coThresholdPpm ?? 70;
 
+    if ((await this.hubAudience(device)).shared) {
+      return { ok: true, doorArmed, humanSensorArmed, humanPresent: detectedHuman,
+        coThresholdPpm, command, session: null, message: 'Shared doorway recorded. Manage your timer manually.' };
+    }
     if (!doorArmed) {
       return {
         ok: true,
@@ -1282,8 +1405,11 @@ export class BathSafeService {
       };
     }
 
+    const { recipient } = await this.hubAudience(device);
+    if (!recipient) return { ok: true, triggered: false, tempArmed, tempThresholdC, stoppedTimer: false,
+      message: 'Shared hub has no selected timer.' };
     const res = await this.triggerHighTempAlert(
-      device.userId,
+      recipient,
       opts.temperatureC,
       device.deviceId,
       opts.humidityPct
@@ -1330,7 +1456,10 @@ export class BathSafeService {
       };
     }
 
-    const res = await this.triggerSoundDistress(device.userId, opts.soundDb, device.deviceId);
+    const { recipient } = await this.hubAudience(device);
+    if (!recipient) return { ok: true, triggered: false, soundArmed, soundThresholdDb,
+      message: 'Shared hub has no selected timer.' };
+    const res = await this.triggerSoundDistress(recipient, opts.soundDb, device.deviceId);
     return { ok: true, triggered: true, soundArmed, soundThresholdDb, message: res.message };
   }
 
@@ -1431,6 +1560,10 @@ export class BathSafeService {
     device.pendingCommand = 'none';
     device.pendingCommandAt = null;
     const prevTempAlertAt = device.lastTempAlertAt ?? null;
+    const { shared, recipient } = await this.hubAudience(device);
+    const heat = recipient && device.tempArmed !== false && incomingTempC !== undefined &&
+      incomingTempC >= (device.tempThresholdC ?? 42) && (!prevTempAlertAt || now - prevTempAlertAt > 120_000);
+    if (heat) device.lastTempAlertAt = now;
     await this.repo.upsertDevice(device);
 
     const doorArmed = device.doorArmed ?? true;
@@ -1440,25 +1573,20 @@ export class BathSafeService {
     const tempThresholdC = device.tempThresholdC ?? 42;
     const coThresholdPpm = device.coThresholdPpm ?? 70;
 
-    if (piEventToRun) {
+    if (piEventToRun && recipient) {
       if (piEventToRun.kind === 'co_test') {
-        await this.triggerCoAlarm(device.userId, 'pi_gateway', opts.ppmReading ?? 150);
+        await this.triggerCoAlarm(recipient, 'pi_gateway', opts.ppmReading ?? 150);
         pushSent = 1;
-      } else if ((piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited') && doorArmed) {
-        await this.handleDoorSensorEvent(device.userId, piEventToRun.kind);
+      } else if ((piEventToRun.kind === 'entered' || piEventToRun.kind === 'exited') && doorArmed && !shared) {
+        await this.handleDoorSensorEvent(recipient, piEventToRun.kind);
       } else if ((piEventToRun.kind === 'noise' || piEventToRun.kind === 'noise_test') && soundArmed) {
-        await this.triggerSoundDistress(device.userId, opts.soundDb ?? 88, device.deviceId);
+        await this.triggerSoundDistress(recipient, opts.soundDb ?? 88, device.deviceId);
         pushSent = 1;
       }
     }
 
-    if (
-      tempArmed &&
-      incomingTempC !== undefined &&
-      incomingTempC >= tempThresholdC &&
-      (!prevTempAlertAt || now - prevTempAlertAt > 120_000)
-    ) {
-      await this.triggerHighTempAlert(device.userId, incomingTempC, device.deviceId, incomingHumidityPct);
+    if (heat && recipient && incomingTempC !== undefined && piEventToRun?.kind !== 'co_test') {
+      await this.triggerHighTempAlert(recipient, incomingTempC, device.deviceId, incomingHumidityPct);
       pushSent = 1;
     }
 
@@ -1487,7 +1615,9 @@ export class BathSafeService {
     device.lastSeenAt = Date.now();
     device.lastPpm = opts.ppmReading;
     await this.repo.upsertDevice(device);
-    return this.triggerCoAlarm(device.userId, 'aws_iot_core', opts.ppmReading);
+    const { recipient } = await this.hubAudience(device);
+    if (!recipient) throw new AppError(409, 'Shared hub has no selected timer');
+    return this.triggerCoAlarm(recipient, 'aws_iot_core', opts.ppmReading);
   }
 
   /**
