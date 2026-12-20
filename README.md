@@ -6,7 +6,7 @@
 
 <p align="center">
   A bathroom check-in system built with an Arduino Uno, a Raspberry Pi and a web dashboard.<br>
-  <strong>Hack With Hyderabad 4.0</strong> · Hardware integration by <a href="https://github.com/Anish22-vs">Anish Kuchipudi</a>
+  <strong>AWS Winter Hackathon</strong> · Hardware integration by <a href="https://github.com/Anish22-vs">Anish Kuchipudi</a>
 </p>
 
 ## How BathSafe works
